@@ -61,7 +61,11 @@ final class StatusCommand extends Command
         );
         $this->components->twoColumnDetail(
             '<fg=gray>Tenancy</>',
-            config('pandora.tenancy.enabled') ? 'enabled' : 'single-tenant',
+            match (true) {
+                (bool) config('pandora.tenancy.strict') => 'enabled (strict)',
+                (bool) config('pandora.tenancy.enabled') => 'enabled',
+                default => 'single-tenant',
+            },
         );
 
         $this->newLine();

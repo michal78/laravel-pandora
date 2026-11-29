@@ -19,9 +19,45 @@ final class TenantManager implements TenantResolver
 
     private bool $overridden = false;
 
+    private bool $writingGlobally = false;
+
+    /**
+     * @param bool $strict When true, a null tenant fails closed: tenant scopes
+     *                     match only global (null-tenant) rows, and creating a
+     *                     tenant-owned row without a tenant throws unless it is
+     *                     inside global(). See `pandora.tenancy.strict`.
+     */
     public function __construct(
         private readonly TenantResolver $resolver,
+        private readonly bool $strict = false,
     ) {}
+
+    public function strict(): bool
+    {
+        return $this->strict;
+    }
+
+    /**
+     * Run a callback that intentionally writes global (null-tenant) rows, such
+     * as an operator seeding installation-wide memory or a deployment-wide
+     * credential. Outside strict mode this is a plain no-tenant context.
+     */
+    public function global(\Closure $callback): mixed
+    {
+        $previous = $this->writingGlobally;
+        $this->writingGlobally = true;
+
+        try {
+            return $this->with(null, $callback);
+        } finally {
+            $this->writingGlobally = $previous;
+        }
+    }
+
+    public function writingGlobally(): bool
+    {
+        return $this->writingGlobally;
+    }
 
     public function current(): ?TenantContext
     {
