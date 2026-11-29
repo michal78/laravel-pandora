@@ -104,6 +104,7 @@ use Pandora\Runs\RunFactory;
 use Pandora\Runs\RunLock;
 use Pandora\Runs\RunStateMachine;
 use Pandora\Runs\RunStepRecorder;
+use Pandora\Skills\SkillManager;
 use Pandora\Support\ConfigDefaults;
 use Pandora\Support\CorrelationId;
 use Pandora\Support\Redactor;
@@ -362,6 +363,7 @@ final class PandoraServiceProvider extends ServiceProvider
     {
         $this->app->singleton(AgentRegistry::class);
         $this->app->singleton(AgentManager::class);
+        $this->app->singleton(SkillManager::class);
 
         $this->app->singleton(AgentRunner::class, static fn (Container $app): AgentRunner => new AgentRunner(
             $app,

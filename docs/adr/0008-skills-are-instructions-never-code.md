@@ -34,3 +34,9 @@ marketplace installation in v1.
   design. `Skills/UntrustedSkillTest` asserts the current state, so wiring skills into the context
   pipeline turns it red and the untrusted-content handling this consequence describes has to be
   built at the same time rather than assumed to already exist.
+
+  **Amended again 2026-11-29.** Skills now reach the prompt through `SkillsContextProvider`, with
+  the untrusted-content handling built at the same time, as the previous amendment required: user
+  role, an `UntrustedBlock` the body cannot close, never the system position, capped, granting
+  nothing. `Skills/UntrustedSkillTest` now asserts exactly that instead of "still inert".
+

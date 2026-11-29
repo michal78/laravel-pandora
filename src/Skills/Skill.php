@@ -30,6 +30,7 @@ use Pandora\Support\Concerns\PandoraModel;
  * @property string $name
  * @property string $slug
  * @property string $version
+ * @property string|null $locale
  * @property string|null $author
  * @property string|null $description
  * @property string $instructions
@@ -62,7 +63,7 @@ final class Skill extends Model
 
     /** @var list<string> */
     protected $fillable = [
-        'tenant_id', 'name', 'slug', 'version', 'author', 'description',
+        'tenant_id', 'name', 'slug', 'version', 'locale', 'author', 'description',
         'instructions', 'manifest', 'trigger_hints', 'required_tools',
         'required_abilities', 'source', 'validation_status', 'validation_errors',
         'enabled', 'metadata',

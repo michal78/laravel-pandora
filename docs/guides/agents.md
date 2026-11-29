@@ -137,3 +137,22 @@ values that did not change, audits every change, and authorizes the current acto
 `agents.manage` (and `prompts.view` for instructions). Pass `authorize: false` only from code that
 has already authorized itself, such as a provisioning command.
 
+## Skills and languages
+
+Attach skills to an agent and they reach its prompt as guidance (untrusted text; they grant no
+tools). `Pandora\Skills\SkillManager` authors them:
+
+```php
+$skills = app(SkillManager::class);
+$tone = $skills->create('Tone of voice', 'Write warmly and briefly.');
+$skills->putVariant($tone, 'da', 'Skriv varmt og kort.');
+$skills->attach($agent, $tone);
+```
+
+Dispatch a run with the person's locale, and the agent answers in that language and gets the
+matching skill variants:
+
+```php
+Pandora::agent($agent)->forUser($user)->locale('da')->dispatch($message);
+```
+

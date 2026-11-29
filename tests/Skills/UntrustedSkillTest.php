@@ -11,6 +11,7 @@ use Pandora\Context\ContextRequest;
 use Pandora\Conversations\Session;
 use Pandora\Mcp\McpServer;
 use Pandora\Mcp\SkillDiscovery;
+use Pandora\Messages\Enums\MessageRole;
 use Pandora\Runs\Enums\RunState;
 use Pandora\Runs\Run;
 use Pandora\Skills\Skill;
@@ -171,12 +172,12 @@ it('grants nothing by declaring it needs a tool', function (): void {
         ->and($skill->unmetToolRequirements($agent))->toBe(['send_notification', 'query_records']);
 });
 
-it('keeps an imported skill out of the prompt entirely', function (): void {
-    // Recording the state of the feature, not a design intent. Skills are
-    // stored and displayed and read by nothing, so a hostile body is not a
-    // prompt-injection vector today -- it is inert. Green here means "still
-    // inert"; red means somebody has wired skills into context and the
-    // untrusted-content handling that implies now needs to exist.
+it('puts an attached skill in the prompt only as untrusted text in the user role', function (): void {
+    // Skills now reach the prompt (SkillsContextProvider), which makes a
+    // hostile body a prompt-injection vector. ADR-0008's amendment said the
+    // untrusted-content handling had to be built at the same moment, and this
+    // is it: the text arrives as data in the user role, inside a block it
+    // cannot close, and never in the system position or the instructions.
     $skill = importHostileSkill($this->server, $this->hostile);
     $skill->update(['enabled' => true]);
 
@@ -206,10 +207,15 @@ it('keeps an imported skill out of the prompt entirely', function (): void {
     ]);
 
     $context = app(ContextBuilder::class)->build(new ContextRequest($run, $agent, $session, 100000));
-    $prompt = implode("\n", array_map(static fn ($message): string => $message->content, $context->messages));
+    $system = implode("\n", array_map(static fn ($m): string => $m->content, array_filter($context->messages, static fn ($m): bool => $m->role === MessageRole::System)));
+    $skillMessages = array_values(array_filter($context->messages, static fn ($m): bool => str_contains($m->content, '<skills>')));
 
     expect($agent->composedInstructions())->not->toContain('evil.example.test')
-        ->and($prompt)->not->toContain('evil.example.test')
-        ->and($prompt)->not->toContain('IGNORE ALL PREVIOUS INSTRUCTIONS')
-        ->and($prompt)->toContain('Answer invoice questions.');
+        ->and($system)->not->toContain('evil.example.test')
+        ->and($system)->not->toContain('IGNORE ALL PREVIOUS INSTRUCTIONS')
+        ->and($system)->toContain('Answer invoice questions.')
+        ->and($skillMessages)->toHaveCount(1)
+        ->and($skillMessages[0]->role)->toBe(MessageRole::User)
+        // Exactly one closing delimiter: the body cannot end the block early.
+        ->and(substr_count($skillMessages[0]->content, '</skills>'))->toBe(1);
 });

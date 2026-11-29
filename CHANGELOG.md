@@ -35,9 +35,23 @@ All notable changes to this project are documented here. The format follows
   actor (`agents.manage`, plus `prompts.view` for instructions) unless called with `authorize: false`.
   The control center's agent pages now use it instead of writing the model themselves.
 
+- **Skills reach the prompt.** The new `SkillsContextProvider` (registered in the default
+  `context.providers`) includes an agent's attached skills: only enabled, valid skills whose
+  attachment is enabled, as untrusted text in the user role inside an `UntrustedBlock` the skill
+  cannot close, never in the system position, capped by `pandora.skills.context.max_skills` (10)
+  and `max_chars_per_skill` (8000). Until now nothing read a skill's instructions (ADR-0008
+  amendment, T9).
+- **Per-locale skill variants.** Skills gain a nullable `locale` (migration
+  `0001_01_01_000031_add_locale_to_pandora_skills_table`); rows sharing slug and version are
+  variants. The provider uses the variant for the run's locale (exact tag, then language), else the
+  default.
 - **Run locale.** `PendingAgentRun::locale('da')` stores a validated BCP 47 tag on the run;
   `Run::locale()` reads it back (re-validated). `EnvironmentContextProvider` reports it instead of
   the worker's `app.locale` and tells the model to answer in it.
+- **`Pandora\Skills\SkillManager`**: create skills, put locale variants, update, delete (with
+  variants, detaching agents), attach and detach. Audited; authorizes `agents.manage` and
+  `prompts.view` unless `authorize: false`.
+
 ### Fixed
 
 - **`AgentRegistry` could hand one tenant's agent to another.** The registry is a singleton, and its
@@ -53,8 +67,11 @@ All notable changes to this project are documented here. The format follows
   configured ability that gates nothing. `ControlCenterGatingTest`, the security model, the support
   statement and the roadmap say so.
 
-**Upgrading:** no migrations. To use strict tenancy, add `'strict' => env('PANDORA_TENANCY_STRICT',
-false)` under `tenancy` in a published `config/pandora.php`.
+**Upgrading:** publish and run the new migration (`php artisan vendor:publish --tag=pandora-migrations`,
+then `php artisan migrate`). A published `config/pandora.php` must add
+`Pandora\Context\Providers\SkillsContextProvider::class` to `context.providers` for skills to reach
+the prompt. To use strict tenancy, add `'strict' => env('PANDORA_TENANCY_STRICT', false)` under
+`tenancy`.
 
 
 ## v0.2.1 — 2026-11-07

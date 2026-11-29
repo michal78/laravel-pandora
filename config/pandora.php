@@ -7,6 +7,7 @@ use Pandora\Context\Providers\EnvironmentContextProvider;
 use Pandora\Context\Providers\MemoryContextProvider;
 use Pandora\Context\Providers\RecentMessagesProvider;
 use Pandora\Context\Providers\RunToolLoopProvider;
+use Pandora\Context\Providers\SkillsContextProvider;
 use Pandora\Context\Providers\SystemInstructionsProvider;
 use Pandora\Core\Actor\GuardActorResolver;
 use Pandora\Core\Tenancy\NullTenantResolver;
@@ -951,6 +952,8 @@ return [
         'providers' => [
             SystemInstructionsProvider::class,
             EnvironmentContextProvider::class,
+            // An agent's attached skills, as untrusted text in the user role.
+            SkillsContextProvider::class,
             ContextFilesProvider::class,
             // Memory before recent messages: when the budget runs out, the
             // thing worth keeping is what the agent knows and would otherwise
