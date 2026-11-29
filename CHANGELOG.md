@@ -52,6 +52,16 @@ All notable changes to this project are documented here. The format follows
   variants, detaching agents), attach and detach. Audited; authorizes `agents.manage` and
   `prompts.view` unless `authorize: false`.
 
+- **`Pandora\Tools\Http\EgressClient`: egress-controlled HTTP for tools (T6a).** The SSRF control
+  the security model specified now exists, for host tools that call out (connectors). Deny by default
+  through a per-tool `EgressPolicy` written in code (exact hosts or `*.` subdomain wildcards); https
+  only; every resolved address must be public (loopback, private, link-local and cloud metadata,
+  CGNAT, reserved, unique-local, IPv4-mapped and NAT64 ranges refused); the connection is pinned to
+  the vetted address with `CURLOPT_RESOLVE` against DNS rebinding; redirects are never followed
+  automatically but checked hop by hop, with credentials dropped when the host changes; size cap
+  enforced during the download and on the result; connect and total timeouts. DNS goes through the
+  new `Pandora\Contracts\HostResolver` (default `DnsHostResolver`), so tests can feed hostile answers.
+  Refusals raise the new `EgressDenied`, which names the requested host and never the address.
 ### Fixed
 
 - **`AgentRegistry` could hand one tenant's agent to another.** The registry is a singleton, and its

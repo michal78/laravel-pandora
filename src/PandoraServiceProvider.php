@@ -68,6 +68,7 @@ use Pandora\Contracts\Channel;
 use Pandora\Contracts\ContextProvider;
 use Pandora\Contracts\CredentialResolver;
 use Pandora\Contracts\EmbeddingProvider;
+use Pandora\Contracts\HostResolver;
 use Pandora\Contracts\ModelRouter;
 use Pandora\Contracts\TenantResolver;
 use Pandora\Contracts\ToolPolicy;
@@ -109,6 +110,8 @@ use Pandora\Support\ConfigDefaults;
 use Pandora\Support\CorrelationId;
 use Pandora\Support\Redactor;
 use Pandora\Tools\BuiltIn\BuiltInTools;
+use Pandora\Tools\Http\DnsHostResolver;
+use Pandora\Tools\Http\EgressClient;
 use Pandora\Tools\Policies\RiskBasedToolPolicy;
 use Pandora\Tools\Schema\RuleSchemaGenerator;
 use Pandora\Tools\Tool;
@@ -364,6 +367,8 @@ final class PandoraServiceProvider extends ServiceProvider
         $this->app->singleton(AgentRegistry::class);
         $this->app->singleton(AgentManager::class);
         $this->app->singleton(SkillManager::class);
+        $this->app->singleton(HostResolver::class, DnsHostResolver::class);
+        $this->app->singleton(EgressClient::class);
 
         $this->app->singleton(AgentRunner::class, static fn (Container $app): AgentRunner => new AgentRunner(
             $app,
