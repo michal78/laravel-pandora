@@ -35,6 +35,9 @@ All notable changes to this project are documented here. The format follows
   actor (`agents.manage`, plus `prompts.view` for instructions) unless called with `authorize: false`.
   The control center's agent pages now use it instead of writing the model themselves.
 
+- **Run locale.** `PendingAgentRun::locale('da')` stores a validated BCP 47 tag on the run;
+  `Run::locale()` reads it back (re-validated). `EnvironmentContextProvider` reports it instead of
+  the worker's `app.locale` and tells the model to answer in it.
 ### Fixed
 
 - **`AgentRegistry` could hand one tenant's agent to another.** The registry is a singleton, and its

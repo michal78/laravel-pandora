@@ -29,17 +29,26 @@ final class EnvironmentContextProvider implements ContextProvider
         /** @var string $appName */
         $appName = config('app.name', 'Application');
 
+        $runLocale = $request->run->locale();
+
         $lines = [
             'Application: '.$appName,
             'Current time: '.now()->toIso8601String(),
             'Timezone: '.config('app.timezone'),
-            'Locale: '.config('app.locale'),
+            'Locale: '.($runLocale ?? config('app.locale')),
             'Agent: '.$request->agent->name,
         ];
 
-        return ContextSection::of(
-            $this->key(),
-            [ChatMessage::system(UntrustedBlock::wrap('environment', implode("\n", $lines)))],
-        );
+        $messages = [ChatMessage::system(UntrustedBlock::wrap('environment', implode("\n", $lines)))];
+
+        // Outside the untrusted block on purpose: the value is the host's,
+        // validated to a strict locale-tag shape, never user text.
+        if ($runLocale !== null) {
+            $messages[] = ChatMessage::system(
+                "Respond in the language of locale \"{$runLocale}\" unless the user explicitly asks for another language.",
+            );
+        }
+
+        return ContextSection::of($this->key(), $messages);
     }
 }

@@ -173,6 +173,29 @@ final class Run extends Model
             ->where('owner_expires_at', '<', now());
     }
 
+    /**
+     * The locale the run was dispatched with (PendingAgentRun::locale()), or
+     * null for the application default. Re-validated on read, because
+     * metadata is a JSON column anything could have written.
+     */
+    public function locale(): ?string
+    {
+        $locale = is_array($this->metadata) ? ($this->metadata['locale'] ?? null) : null;
+
+        return is_string($locale) ? self::normaliseLocale($locale) : null;
+    }
+
+    /**
+     * A BCP 47-shaped tag with "_" normalised to "-", or null if it is not one.
+     * Deliberately strict: the value is printed into the prompt.
+     */
+    public static function normaliseLocale(string $locale): ?string
+    {
+        $locale = str_replace('_', '-', trim($locale));
+
+        return preg_match('/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$/', $locale) === 1 ? $locale : null;
+    }
+
     public function isCancelRequested(): bool
     {
         return $this->cancel_requested_at !== null;

@@ -50,6 +50,8 @@ final class PendingAgentRun
     /** @var array<string, mixed> */
     private array $context = [];
 
+    private ?string $locale = null;
+
     private ?string $providerOverride = null;
 
     private ?string $modelOverride = null;
@@ -134,6 +136,21 @@ final class PendingAgentRun
     public function withContext(array $context): self
     {
         $this->context = array_merge($this->context, $context);
+
+        return $this;
+    }
+
+    /**
+     * The language the run should answer in, as a BCP 47 tag ("da", "en-GB").
+     *
+     * A queue worker's application locale is the deployment default, not the
+     * person's, so the locale travels with the run. It reaches the prompt
+     * through EnvironmentContextProvider and selects skill variants.
+     */
+    public function locale(string $locale): self
+    {
+        $this->locale = Run::normaliseLocale($locale)
+            ?? throw new \InvalidArgumentException("[{$locale}] is not a valid locale tag.");
 
         return $this;
     }
@@ -282,6 +299,7 @@ final class PendingAgentRun
 
         $metadata = array_filter([
             'context' => $this->context === [] ? null : $this->context,
+            'locale' => $this->locale,
             'stream' => $this->stream,
         ], static fn (mixed $v): bool => $v !== null);
 
