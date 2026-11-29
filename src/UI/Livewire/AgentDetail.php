@@ -10,10 +10,12 @@ use Illuminate\Validation\Rule;
 use Livewire\Attributes\Url;
 use Livewire\Component;
 use Pandora\Agents\Agent;
+use Pandora\Agents\AgentManager;
 use Pandora\Agents\AgentRegistry;
 use Pandora\Audit\AuditLogger;
 use Pandora\Automation\Automation;
 use Pandora\Channels\ChannelAccount;
+use Pandora\Exceptions\AgentChangeRefused;
 use Pandora\Mcp\McpTool;
 use Pandora\Mcp\McpToolApproval;
 use Pandora\Memory\Enums\MemoryScope;
@@ -228,7 +230,7 @@ final class AgentDetail extends Component
      * the audit entry useless, because every save then looks like a change to
      * everything.
      */
-    public function save(AgentRegistry $registry, AuditLogger $audit): void
+    public function save(AgentRegistry $registry, AgentManager $agents): void
     {
         PandoraGate::authorize('agents.manage');
 
@@ -288,27 +290,9 @@ final class AgentDetail extends Component
             return;
         }
 
-        $before = [];
-
-        foreach (array_keys($changes) as $key) {
-            $before[$key] = $this->storedValue($agent, $key);
-        }
-
-        $agent->fill($changes)->save();
-        $registry->flush();
-
-        $audit->record(
-            action: 'agent.updated',
-            targetType: 'agent',
-            targetId: $agent->id,
-            metadata: [
-                'slug' => $agent->slug,
-                'tab' => $this->tab,
-                'changed' => array_keys($changes),
-                'before' => $before,
-                'after' => $changes,
-            ],
-        );
+        // Already authorized above; refusals of definition-owned fields were
+        // answered with a field-level message before reaching here.
+        $agents->update($agent, $changes, ['tab' => $this->tab], authorize: false);
 
         $this->editing = false;
         $this->saved = 'Saved.';
@@ -322,7 +306,7 @@ final class AgentDetail extends Component
      * recreate it, so the button would appear to work and then undo itself.
      * Deleting it means deleting the class.
      */
-    public function delete(AgentRegistry $registry, AuditLogger $audit): void
+    public function delete(AgentManager $agents): void
     {
         PandoraGate::authorize('agents.manage');
 
@@ -332,25 +316,13 @@ final class AgentDetail extends Component
             abort(404);
         }
 
-        if ($registry->definitionIsInstalled($agent)) {
-            $this->error = sprintf(
-                'This agent is defined by %s. Remove the class from the host application to delete it.',
-                (string) $agent->definition_class,
-            );
+        try {
+            $agents->delete($agent, authorize: false);
+        } catch (AgentChangeRefused $refused) {
+            $this->error = $refused->userMessage();
 
             return;
         }
-
-        $audit->record(
-            action: 'agent.deleted',
-            targetType: 'agent',
-            targetId: $agent->id,
-            severity: 'warning',
-            metadata: ['slug' => $agent->slug, 'name' => $agent->name],
-        );
-
-        $agent->delete();
-        $registry->flush();
 
         $this->redirectRoute('pandora.agents', navigate: true);
     }

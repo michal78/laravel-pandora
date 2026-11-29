@@ -20,6 +20,7 @@ use Illuminate\Database\DatabaseManager;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Livewire\Livewire;
+use Pandora\Agents\AgentManager;
 use Pandora\Agents\AgentRegistry;
 use Pandora\Agents\AgentRunner;
 use Pandora\Approvals\ApprovalManager;
@@ -360,6 +361,7 @@ final class PandoraServiceProvider extends ServiceProvider
     private function registerAgents(): void
     {
         $this->app->singleton(AgentRegistry::class);
+        $this->app->singleton(AgentManager::class);
 
         $this->app->singleton(AgentRunner::class, static fn (Container $app): AgentRunner => new AgentRunner(
             $app,

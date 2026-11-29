@@ -27,6 +27,14 @@ All notable changes to this project are documented here. The format follows
   requires the current user actor to hold `pandora.audit.view`. Entries are returned as immutable
   `AuditEntry` DTOs in an `AuditPage`.
 
+- **`Pandora\Agents\AgentManager`**: the public way to create, update and delete database-defined
+  agents. New agents start disabled and observe-only unless the caller says otherwise; slugs are
+  unique per tenant including soft-deleted agents; fields owned by a definition class, and deleting a
+  class-defined agent, are refused with the new `AgentChangeRefused`; unchanged values are ignored;
+  every change is audited with before and after; the registry is flushed. It authorizes the current
+  actor (`agents.manage`, plus `prompts.view` for instructions) unless called with `authorize: false`.
+  The control center's agent pages now use it instead of writing the model themselves.
+
 ### Fixed
 
 - **`AgentRegistry` could hand one tenant's agent to another.** The registry is a singleton, and its

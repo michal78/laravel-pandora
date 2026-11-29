@@ -10,9 +10,9 @@ use Illuminate\Support\Str;
 use Livewire\Attributes\Url;
 use Livewire\Component;
 use Pandora\Agents\Agent;
+use Pandora\Agents\AgentManager;
 use Pandora\Agents\AgentRegistry;
-use Pandora\Audit\AuditLogger;
-use Pandora\Runs\Enums\AutonomyLevel;
+use Pandora\Exceptions\AgentChangeRefused;
 use Pandora\UI\PandoraGate;
 
 /**
@@ -80,7 +80,7 @@ final class AgentsIndex extends Component
      * configuration allows. An agent that could act the moment it was named
      * would make a typo into an incident.
      */
-    public function create(AuditLogger $audit): void
+    public function create(AgentManager $agents): void
     {
         PandoraGate::authorize('agents.manage');
 
@@ -92,28 +92,18 @@ final class AgentsIndex extends Component
             'newDescription' => 'description',
         ]);
 
-        $slug = $this->uniqueSlug(Str::slug($this->newName));
-
-        if ($slug === null) {
-            $this->error = 'That name does not produce a usable slug. Try one with letters or digits in it.';
+        try {
+            // Already authorized above, against the same gate.
+            $agent = $agents->create(
+                $this->newName,
+                ['description' => $this->newDescription === '' ? null : trim($this->newDescription)],
+                authorize: false,
+            );
+        } catch (AgentChangeRefused $refused) {
+            $this->error = $refused->userMessage();
 
             return;
         }
-
-        $agent = Agent::query()->create([
-            'name' => trim($this->newName),
-            'slug' => $slug,
-            'description' => $this->newDescription === '' ? null : trim($this->newDescription),
-            'enabled' => false,
-            'autonomy_level' => AutonomyLevel::ObserveOnly->value,
-        ]);
-
-        $audit->record(
-            action: 'agent.created',
-            targetType: 'agent',
-            targetId: $agent->id,
-            metadata: ['slug' => $agent->slug, 'name' => $agent->name],
-        );
 
         $this->creating = false;
         $this->redirectRoute('pandora.agents.show', ['agent' => $agent->slug], navigate: true);
@@ -171,28 +161,5 @@ final class AgentsIndex extends Component
             ->all();
 
         return $counts;
-    }
-
-    /**
-     * A slug nobody in this tenant is using, suffixed if the obvious one is
-     * taken. Two people naming an agent "Support" should both succeed.
-     */
-    private function uniqueSlug(string $base): ?string
-    {
-        if ($base === '') {
-            return null;
-        }
-
-        $slug = $base;
-
-        for ($suffix = 2; $suffix < 100; $suffix++) {
-            if (! Agent::query()->withTrashed()->where('slug', $slug)->exists()) {
-                return $slug;
-            }
-
-            $slug = $base.'-'.$suffix;
-        }
-
-        return null;
     }
 }

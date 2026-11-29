@@ -118,3 +118,22 @@ php artisan pandora:agent:run support "Summarise ticket 4181"
 - [Tools](tools.md) — what an agent may do, and the five authorization layers
 - [Providers](providers.md) — models, routing, fallback and cost
 - ADR-0009 — bounded autonomy, and what each level permits
+
+## Managing database agents from code
+
+`Pandora\Agents\AgentManager` is the supported way for a host to create, change and delete
+database-defined agents, and it is what the control center uses:
+
+```php
+$agents = app(AgentManager::class);
+
+$agent = $agents->create('Support', ['role_instructions' => 'Help customers.']); // disabled, observe-only
+$agents->update($agent, ['enabled' => true, 'default_model' => 'claude-sonnet-4-5']);
+$agents->delete($agent);
+```
+
+It acts in the current tenant, refuses fields a definition class owns (`AgentChangeRefused`), ignores
+values that did not change, audits every change, and authorizes the current actor against
+`agents.manage` (and `prompts.view` for instructions). Pass `authorize: false` only from code that
+has already authorized itself, such as a provisioning command.
+
