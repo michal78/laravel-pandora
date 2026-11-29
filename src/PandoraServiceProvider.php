@@ -24,6 +24,7 @@ use Pandora\Agents\AgentRegistry;
 use Pandora\Agents\AgentRunner;
 use Pandora\Approvals\ApprovalManager;
 use Pandora\Audit\AuditLogger;
+use Pandora\Audit\EloquentAuditTrail;
 use Pandora\Automation\Automation;
 use Pandora\Automation\AutomationDispatcher;
 use Pandora\Automation\AutomationScheduler;
@@ -61,6 +62,7 @@ use Pandora\Context\ContextBuilder;
 use Pandora\Context\Providers\RunToolLoopProvider;
 use Pandora\Contracts\ActorResolver;
 use Pandora\Contracts\AgentDefinition;
+use Pandora\Contracts\AuditTrail;
 use Pandora\Contracts\Channel;
 use Pandora\Contracts\ContextProvider;
 use Pandora\Contracts\CredentialResolver;
@@ -255,6 +257,8 @@ final class PandoraServiceProvider extends ServiceProvider
 
     private function registerTenancy(): void
     {
+        $this->app->singleton(AuditTrail::class, EloquentAuditTrail::class);
+
         $this->app->singleton(TenantResolver::class, static function (Container $app): TenantResolver {
             /** @var Config $config */
             $config = $app->make(Config::class);

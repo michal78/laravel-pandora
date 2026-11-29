@@ -20,6 +20,18 @@ All notable changes to this project are documented here. The format follows
   `MissingTenantContext` exception. Intentional global writes go through the new
   `TenantManager::global()`; deliberate cross-tenant reads keep using `acrossAllTenants()`.
   `pandora:status` reports `enabled (strict)`. Multi-tenant hosts should turn it on.
+- **`Pandora\Contracts\AuditTrail`** (bound to `Pandora\Audit\EloquentAuditTrail`): the public
+  way for a host to write to and read Pandora's audit log. `record()` stamps tenant, actor,
+  correlation id and request and redacts metadata like Pandora's own entries; `paginate()` filters by
+  action prefix, actor, target, run, severity and time range, is scoped to the current tenant, and
+  requires the current user actor to hold `pandora.audit.view`. Entries are returned as immutable
+  `AuditEntry` DTOs in an `AuditPage`.
+
+### Changed
+
+- `pandora.audit.view` now gates something (`AuditTrail::paginate()`), so `tools.manage` is the only
+  configured ability that gates nothing. `ControlCenterGatingTest`, the security model, the support
+  statement and the roadmap say so.
 
 **Upgrading:** no migrations. To use strict tenancy, add `'strict' => env('PANDORA_TENANCY_STRICT',
 false)` under `tenancy` in a published `config/pandora.php`.
