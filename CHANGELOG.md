@@ -27,6 +27,15 @@ All notable changes to this project are documented here. The format follows
   requires the current user actor to hold `pandora.audit.view`. Entries are returned as immutable
   `AuditEntry` DTOs in an `AuditPage`.
 
+### Fixed
+
+- **`AgentRegistry` could hand one tenant's agent to another.** The registry is a singleton, and its
+  cache was keyed by slug alone, though slugs are unique only per tenant. In a process that served
+  more than one tenant (a queue worker, a console loop, Octane), the second tenant to resolve a slug
+  received the first tenant's agent, and class definitions synced in the first tenant were never
+  synced into the next one. The cache and the sync state are now keyed by tenant.
+  `Security/AgentRegistryTenancyTest` fails with the old keying.
+
 ### Changed
 
 - `pandora.audit.view` now gates something (`AuditTrail::paginate()`), so `tools.manage` is the only
