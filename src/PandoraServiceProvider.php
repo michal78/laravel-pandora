@@ -266,6 +266,7 @@ final class PandoraServiceProvider extends ServiceProvider
 
         $this->app->singleton(TenantManager::class, static fn (Container $app): TenantManager => new TenantManager(
             $app->make(TenantResolver::class),
+            (bool) $app->make(Config::class)->get('pandora.tenancy.strict', false),
         ));
 
         $this->app->singleton(ActorResolver::class, static function (Container $app): ActorResolver {

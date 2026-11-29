@@ -137,10 +137,17 @@ return [
     | Multi-tenant applications bind their own resolver returning the current
     | TenantContext. Every Pandora table carries a nullable `tenant_id`.
     |
+    | `strict` makes a missing tenant fail closed. Off (the default), a null
+    | tenant disables the tenant scope, which is right for single-tenant apps.
+    | On, a null tenant sees only global (null-tenant) rows, and creating a
+    | tenant-owned row without a tenant throws MissingTenantContext unless it
+    | runs inside TenantManager::global(). Multi-tenant hosts should turn it on.
+    |
     */
 
     'tenancy' => [
         'enabled' => env('PANDORA_TENANCY_ENABLED', false),
+        'strict' => env('PANDORA_TENANCY_STRICT', false),
         'resolver' => NullTenantResolver::class,
     ],
 

@@ -52,7 +52,7 @@ unauthenticated HTTP request from the internet — because in effect it did.
 | # | Threat | Control |
 |---|---|---|
 | T1 | Injected instructions in a document/webpage/tool result cause a destructive tool call | Tool calls are authorized against the *actor's* abilities, not the agent's. Tools at the risk levels in `pandora.approvals.required_for` (`high`/`critical` by default) require approval. Untrusted content is delimited with a marker it **cannot write** — `UntrustedBlock` neutralises the closing tag — labelled, and kept out of the system position. The approval card shows the arguments that will execute, plus a labelled diff of anything a policy changed. Verified end to end by `Security/InjectionToDestructiveCallTest`: a model reads a poisoned document, demands a refund, and is parked for a human. Also `UntrustedContextTest`, `ApprovalArgumentFidelityTest`, `ApprovalFloorAgreementTest`. |
-| T2 | Cross-tenant data leak | Tenant column on every data-bearing table + global scope + `TenantResolver`. Direct-ID lookups are always tenant-scoped. Explicit tests. |
+| T2 | Cross-tenant data leak | Tenant column on every data-bearing table + global scope + `TenantResolver`. Direct-ID lookups are always tenant-scoped. Optional **strict tenancy** makes a missing tenant fail closed instead of unscoped (§7). Explicit tests, including `Security/StrictTenancyTest`. |
 | T3 | Cross-session context leak (two users, one conversation; shared channel inbox) | Session is a security boundary keyed on `(tenant, agent, actor, channel, participant, origin)`. Context and memory retrieval are session-scoped. **Channel identity is never application identity**: an unlinked participant gets no actor, no session and no run, and nothing infers a host user from a channel-supplied email, username or id (ADR-0015). Linking needs a code issued into the channel *and* redemption in an authenticated host session; a re-link bumps an epoch inside the isolation key, so a reassigned handle inherits nothing. Verified by `Channels/SessionIsolationTest`, `UnlinkedIdentityTest`, `LinkRedemptionTest`, `LinkRevocationTest`, `TenancyTest`. |
 | T4 | Provider credential exfiltration via prompt or tool output | Credentials resolve at HTTP-call time inside the adapter. Never in context, never in a step payload, never broadcast, never in an API resource. Redaction filter on logs, traces, broadcasts, API output. **No tool will hand one over on request**: `read_config` refuses credential-shaped keys even when an operator has allowlisted them, against a hard-coded baseline that `pandora.security.redact_keys` may extend and cannot narrow — the redaction list is tuned for output noise, so deriving the refusal from it alone let a logging decision weaken a security control. Verified by `Security/CredentialExtractionTest`. |
 | T5 | Workspace path traversal / symlink escape | Canonicalise, then assert the resolved real path is a descendant of the canonical root. Reject symlinks resolving outside. Disk-level root confinement as a second layer. A write re-resolves an existing leaf, so a symlinked `notes.txt` is refused even when its parent is contained. Verified by `Workspaces/ContainmentTest`, `RootsTest`, and `ContainmentLayersTest`, which drives `LocalStorage` directly because the quota lookup in `WorkspaceFiles::write()` otherwise refuses the escape first and hides the leaf check. |
@@ -148,6 +148,13 @@ Single-tenant applications get a null tenant and every scope becomes a no-op —
 required. Multi-tenant applications bind their own resolvers. Every data-bearing table carries a
 nullable `tenant_id`; a global scope applies it; queued jobs carry the tenant context explicitly
 rather than re-resolving from a request that no longer exists.
+
+**Strict tenancy (`pandora.tenancy.strict`).** By default a null tenant disables the scope, which is
+right for a single-tenant app and a cross-tenant leak in a multi-tenant one the moment any code path
+runs without a context. With `strict` on, a null tenant fails closed: tenant scopes match only global
+(null-tenant) rows, and creating a tenant-owned row without a tenant throws `MissingTenantContext`
+unless the write is wrapped in `TenantManager::global()`. Deliberate cross-tenant reads still use
+`acrossAllTenants()`. Multi-tenant hosts should turn it on. Verified by `Security/StrictTenancyTest`.
 
 ## 8. Data protection
 

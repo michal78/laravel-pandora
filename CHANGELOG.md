@@ -10,6 +10,21 @@ All notable changes to this project are documented here. The format follows
 > merging to `master` — there is no other button.
 
 
+## Unreleased
+
+### Added
+
+- **Strict tenancy (`pandora.tenancy.strict`, env `PANDORA_TENANCY_STRICT`, default off).** With it
+  on, a missing tenant fails closed: tenant scopes match only global (null-tenant) rows instead of
+  every tenant's, and creating a tenant-owned row without a tenant throws the new
+  `MissingTenantContext` exception. Intentional global writes go through the new
+  `TenantManager::global()`; deliberate cross-tenant reads keep using `acrossAllTenants()`.
+  `pandora:status` reports `enabled (strict)`. Multi-tenant hosts should turn it on.
+
+**Upgrading:** no migrations. To use strict tenancy, add `'strict' => env('PANDORA_TENANCY_STRICT',
+false)` under `tenancy` in a published `config/pandora.php`.
+
+
 ## v0.2.1 — 2026-11-07
 
 A patch release with one fix. MCP discovery against Home Assistant's built-in server failed on
