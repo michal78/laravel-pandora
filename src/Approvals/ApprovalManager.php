@@ -294,7 +294,7 @@ final class ApprovalManager
             throw AuthorizationDenied::forAbility(PandoraGate::ability('approvals.resolve'));
         }
 
-        if (! PandoraGate::forUser($resolver->authorizable, 'approvals.resolve')) {
+        if (! PandoraGate::forUser($resolver->authorizable, 'approvals.resolve', $approval)) {
             throw AuthorizationDenied::forAbility(PandoraGate::ability('approvals.resolve'));
         }
     }

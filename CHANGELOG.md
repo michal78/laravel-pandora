@@ -62,6 +62,11 @@ All notable changes to this project are documented here. The format follows
   enforced during the download and on the result; connect and total timeouts. DNS goes through the
   new `Pandora\Contracts\HostResolver` (default `DnsHostResolver`), so tests can feed hostile answers.
   Refusals raise the new `EgressDenied`, which names the requested host and never the address.
+- **Approval routing.** `approvals.resolve` is now checked with the `Approval` as the gate argument
+  (`Gate::define('pandora.approvals.resolve', fn ($user, ?Approval $approval = null) => ...)`), so a
+  host can decide who may approve which tool, project or risk. Gates that ignore the argument behave
+  as before.
+
 ### Fixed
 
 - **`AgentRegistry` could hand one tenant's agent to another.** The registry is a singleton, and its

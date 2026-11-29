@@ -141,3 +141,23 @@ it('lets the requester answer their own confirmation, but nobody else', function
         ActorContext::forUser($requester),
     )->status)->toBe(ApprovalStatus::Approved);
 });
+
+it('passes the approval to the gate, so a host can route who approves what', function (): void {
+    $seen = null;
+
+    // A host rule: only approvals for some tools may be resolved by this user.
+    Gate::define('pandora.approvals.resolve', static function ($user, ?Approval $approval = null) use (&$seen): bool {
+        $seen = $approval;
+
+        return $approval !== null && $approval->tool_name === 'some_other_tool';
+    });
+
+    expect(fn () => app(ApprovalManager::class)->approve($this->approval, ActorContext::forUser($this->toolUser())))
+        ->toThrow(AuthorizationDenied::class)
+        ->and($seen?->getKey())->toBe($this->approval->getKey());
+
+    Gate::define('pandora.approvals.resolve', static fn ($user, ?Approval $approval = null): bool => $approval?->tool_name === 'refund_order');
+
+    expect(app(ApprovalManager::class)->approve($this->approval, ActorContext::forUser($this->toolUser()))->status)
+        ->toBe(ApprovalStatus::Approved);
+});
