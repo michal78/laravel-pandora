@@ -162,6 +162,25 @@ it('derives every exception from the Pandora hierarchy', function (): void {
     }
 });
 
+it('derives every throwable in the source tree from the Pandora hierarchy, wherever it lives', function (): void {
+    // The rule is "every exception", not "every class in Exceptions\". The
+    // namespace check above let `Testing\StoppedByCaller` extend a bare
+    // RuntimeException unnoticed.
+    $offenders = [];
+
+    foreach (array_keys(pandoraSourceClasses()) as $class) {
+        if ($class === PandoraException::class || ! class_exists($class)) {
+            continue;
+        }
+
+        if (is_subclass_of($class, Throwable::class) && ! is_subclass_of($class, PandoraException::class)) {
+            $offenders[] = $class;
+        }
+    }
+
+    expect($offenders)->toBe([]);
+});
+
 it('keeps context providers behind their contract', function (): void {
     foreach (array_keys(pandoraSourceClasses()) as $class) {
         if (str_starts_with($class, 'Pandora\Context\Providers\\')) {
