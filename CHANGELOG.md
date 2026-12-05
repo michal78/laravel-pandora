@@ -12,12 +12,439 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+The v1.0 readiness audit, and what it found. Most of it is security. Pandora's own MCP server
+decided tool calls outside `ToolGatekeeper`, so an exposed `high` or `critical` tool ran with no
+approval. Run pages showed and cancelled other people's runs. An automation on the `sync` queue
+ran its whole tool loop with no autonomy clamp. Link codes could be redeemed twice, and in a
+long-lived multi-tenant worker the agent registry could return another tenant's agent. Each one
+is fixed, and each fix has a test that fails without it.
+
+The rest is Phase 9's performance and CI work. Long traces and large conversations are paginated
+and their query counts asserted. Every CI leg now has to prove it ran on the engine it names, with
+the number of skipped tests it declared. The release workflow handles pre-release versions
+correctly.
+
+**This should be a minor release, not a patch.** It adds public API (`RunAccess`, `DisabledBy`,
+`AgentRunCommand::WAITING`, `ContextSection::$required`, a migration) and it carries breaking
+changes. Read **Upgrading** at the end of this section before you deploy. Most of the breaks are
+permissions that were missing and now apply.
+
+### Security
+
+- **Pandora's MCP server decides every `tools/call` through `ToolGatekeeper`.** It used to ask only
+  the tool's own `authorize()`. That skipped the tenant restriction, the deployment's `ToolPolicy`
+  and the risk-approval floor, so an exposed `high` or `critical` tool ran without approval for any
+  authenticated actor its `authorize()` accepted. A call is now evaluated against an unsaved agent
+  whose allowlist is `pandora.mcp.server.exposed_tools`, and an unsaved run carrying the tenant the
+  host resolved. Denials are refused. Nobody can approve anything on this surface, so a call that
+  would pause for approval or confirmation is refused with JSON-RPC error `-32001`.
+- **Two global MCP servers can no longer share a namespace or slug.** `unique(tenant_id, namespace)`
+  does not constrain NULL tenant ids, so two global rows could both claim a namespace, and a
+  namespaced tool name resolved to whichever row the database returned first. Creating or renaming
+  a global server onto a taken namespace or slug now throws `McpDenied` (`duplicate_identity`).
+  Discovery refuses to run for a global server whose namespace another global server shares.
+  `RemoteToolResolver` narrows a shared name to the agent's live approvals and refuses (`ambiguous`)
+  unless exactly one is left. `pandora:mcp:approve` refuses an ambiguous name.
+- **The MCP HTTP response cap is enforced while the body is read.** The whole body used to be read
+  into memory and measured afterwards. A declared `Content-Length` over `max_response_bytes` is now
+  refused without reading. Otherwise the body is streamed in 8 KB chunks and dropped as soon as it
+  passes the cap.
+- **Automation and event-binding runs carry their autonomy level from the moment they exist.**
+  `autonomy_level` and `automation_id` used to be stamped on the run after `dispatch()`/`run()`
+  returned. On the `sync` queue driver, and under `pandora:automation:run --sync`, the whole tool
+  loop had already run with `autonomy_level = null`, which the gatekeeper reads as interactive. So
+  there was no autonomy clamp: an `observe_only` automation could call mutating tools, and the
+  concurrency check could not see the run. `Pandora::on()` code bindings had the same problem. The
+  INSERT now writes both values (`PendingAgentRun::autonomous()` → `RunFactory`).
+- **Link codes are single-use under concurrency.** Two concurrent redemptions of one code could both
+  succeed, and the second re-pointed the identity at a different host user. Redemption is now a pair
+  of conditional UPDATEs. The code is consumed only while unconsumed and unexpired. The identity is
+  linked only while unlinked at the epoch that was read.
+- **The agent registry is keyed by tenant.** In long-lived multi-tenant workers,
+  `Pandora::agent('x')` could return another tenant's agent, and class definitions were synced into
+  only the first tenant.
+- **The context budget can no longer drop the framework preamble.** The system-instructions section
+  (framework boundary plus agent instructions) is now `required`. Its tokens are reserved before any
+  optional section, wherever it sits in `context.providers`. If it alone exceeds
+  `context_budget_tokens`, the run fails with a classified `InvalidConfiguration` before any model
+  call. It used to run without its instructions.
+- **Run detail ownership (`Pandora\UI\RunAccess`).** A run that belongs to a conversation is refused
+  (403) to anyone the chat page would refuse that conversation to; the creator and participants
+  can open it. The run's own actor and `runs.trace.view` holders can always open it. Runs with no
+  conversation (automations, API, webhooks) stay visible to `access` holders, as the runs list shows
+  them. `runId` is `#[Locked]`.
+- **Cancelling runs.** `RunDetail::cancel` and `RunsIndex::cancel` need the run's own actor, as Chat
+  already did, or `runs.trace.view`. Any `access` holder used to be able to cancel any run. The
+  Cancel button is hidden from everyone else.
+- **Run detail tool I/O and errors.** Tool `arguments` and `result` in step payloads are hidden
+  without `tools.io.view`, matching the chat and approval pages. A step's
+  `error_class`/`error_message` is hidden without `runs.trace.view`, as the run-level error already
+  was. `raw_meta` is selected from the database only for `runs.trace.view` holders.
+- **Prompts leaked through Livewire snapshots.** `AgentDetail` and `AutomationDetail` copied
+  instructions and prompts into public properties whether or not the user held `prompts.view`. The
+  view hid them, but the component snapshot still carried them to the browser. They are now loaded
+  only for holders of the ability.
+- **Usage costs.** Cost columns are left out of the usage query for viewers without `costs.view`.
+- **Workspaces page** needs `workspaces.access` on mount and on every render, as the navigation and
+  the download route already did. It used to need only `access`.
+- **MCP page** needs `mcp.manage` on mount and on every render, as documented. Approving a tool now
+  takes the schema hash the page displayed and refuses when it no longer matches, so a description
+  rewritten between render and click is not approved unseen. The stored hash is still derived on
+  the server.
+- **Channels form** resolves the chosen agent through the tenant-scoped `Agent` model before writing
+  `agent_id`. Another tenant's agent id, or an arbitrary string, is refused.
+- **Per-agent chat gate.** `pandora.chat.agent.{slug}` was evaluated as `allows(...) || true`, so a
+  gate the host defined was ignored. It is now enforced when the host defines it, and imposes
+  nothing when undefined, which is the old behaviour for hosts that never defined one. Chat picks the
+  target agent from the agents the user may chat with, so a forged `agentSlug` cannot reach a
+  disabled or closed agent. Sending into an existing conversation checks its bound agent.
+
+- **A delegated child run inherits its parent's autonomy level.** The child was created with no
+  level, which the gatekeeper reads as interactive, so after one approved delegation the child of an
+  `act_with_approval` parent could call mutating tools with nobody asked. The level is now the
+  parent's, narrowed by the child agent's own when that is stricter, and it is written by the INSERT
+  that creates the child. The child of an interactive parent stays interactive.
+  (`Delegator`; `Security/DelegatedAutonomyTest`)
+- **An approved remote MCP tool no longer skips the deny list or the delegation intersection.** The
+  gatekeeper allowed any approved remote tool before reading either, so an agent denying
+  `group:mcp` kept it, and a delegated child could call a remote tool its parent had no approval
+  for. A remote tool's approval now replaces only the allowlist check. The intersection carries the
+  remote tools both agents hold a live approval for, and `advertise()` offers only what a call would
+  be allowed. (`ToolGatekeeper`, `AbilityIntersection`; `Security/RemoteToolNarrowingTest`)
+
+### Added
+
+- **Run trace pagination.** The run detail page shows fifty steps to a page (page name `steps`) and
+  the full step count. A 500-step trace renders, and the page issues the same number of queries at
+  10 steps as at 500 (Phase 9 criterion 28; `Performance/LongTraceTest`).
+- **A windowed chat thread.** The thread loads the newest 50 messages and has a "Load earlier
+  messages" control. It loads at most 1,000, and the window is `#[Locked]` against the browser. A
+  10,000-message conversation renders with at most 51 messages hydrated, and the query count matches
+  a 100-message conversation. The same test measures context building for that conversation (Phase 9
+  criterion 26; `Performance/LargeConversationTest`).
+- **`Pandora\UI\RunAccess`** decides who may view and who may cancel a run.
+- **`Pandora\Automation\Enums\DisabledBy`** (`AutonomyBudget`, `RetryPolicy`) records which policy
+  disabled an automation. Both disable audits carry it as `disabled_by`.
+- **The `automation.failed` and `automation.failure_limit_reached` audit actions.**
+- **`AgentRunCommand::WAITING` (`3`).** `pandora:agent:run` exits with it when the run is waiting for
+  approval, waiting for the user, or paused.
+- **`ContextSection::$required`** (default `false`). A required section's tokens are reserved before
+  any optional one.
+- **The MCP handshake.** Pandora's MCP server answers `initialize` with the negotiated
+  `protocolVersion`, `capabilities: {tools: {}}` and
+  `serverInfo: {name: "pandora", version: Pandora::VERSION}`. It acknowledges
+  `notifications/initialized` and other notifications with `202` and no body, and it answers `ping`.
+  Spec-compliant MCP clients can now connect. They used to get `-32601` for `initialize`.
+- **Migration `0001_01_01_000031_name_pandora_embeddings_vector_index_by_prefix`.** It gives the
+  pgvector HNSW index a name derived from the table prefix. On PostgreSQL with a non-default prefix
+  it renames the legacy `pandora_embeddings_vec_idx` on this table, or creates the index if another
+  installation already holds that name. With the default prefix, and on every other engine, it does
+  nothing.
+- **CI legs declare what they exist to exercise.** `PANDORA_CI_EXPECT_DRIVER` names the database
+  driver the suite must actually be on. `PANDORA_CI_REQUIRES` lists capabilities (`server-db`,
+  `pgvector`, `s3`) whose tests must run on that leg. Every infrastructure skip goes through
+  `tests/Support/CiRequirements.php`. A capability the leg did not declare skips as before. One it
+  did declare **fails** the test. An unknown capability name is itself a failure, so a typo cannot
+  quietly require nothing. Locally both variables are unset and nothing changes.
+- **`Database/MatrixLegTest`** asserts that the connection's driver equals
+  `PANDORA_CI_EXPECT_DRIVER`, or locally, the driver the suite's config resolved. It also asserts
+  that a leg requiring `server-db` or `pgvector` is on an engine that can host it. `TestDatabase`
+  falls back to in-memory SQLite when `DB_CONNECTION` is unset, so a leg that lost its env block
+  could pass as "mysql" while running SQLite. Now it cannot.
+- **`bin/ci/assert-junit.php`.** Every leg runs Pest with `--log-junit`. This script fails the leg
+  unless the report has exactly the declared number of skipped tests, no failures or errors, and
+  tests from every named infrastructure file with none of them skipped. The declared counts are
+  sqlite 101; mysql, mariadb and postgresql 87; pgvector 78; object-storage 23. The script writes a
+  per-file skip table to the GitHub step summary. JUnit reports are uploaded as `junit-<leg>`
+  artifacts, and the `tests complete` job asserts every leg ran the same total number of tests.
+  PHPStan analyses `bin/` now, and `Unit/AssertJunitScriptTest` covers the script.
+
+### Changed
+
+- **A workspace disk with no configured driver is refused.** A workspace or workspace root naming a
+  disk with no configured driver (usually a typo) now raises `WorkspaceDenied::diskNotConfigured`
+  (`disk_not_configured`). It used to be treated as local, and wrote to whichever container served
+  the request. An empty `disk` column still means local.
+- **Config switches read as booleans.** `PANDORA_AUTOMATION_ENABLED=1`, and `on` or `yes`, used to
+  switch automation **off**. `env()` leaves those values as strings, and the code compared with
+  `!== true`. A `ConfigFlag` helper now applies PHP's boolean filter semantics, falling back to the
+  default for unrecognised values. It covers the automation, webhook, schedule, route, built-in
+  tool, tool discovery, MCP server, remembered-approval, provider-health and database-credential
+  switches.
+- **Retry-policy disables are audited as `automation.failure_limit_reached`.** Before, they were
+  `automation.budget_exhausted`, which is now reserved for the autonomy budget.
+  `AutonomyBudget::disable()` takes a third argument, `DisabledBy`.
+- **Automation failures are counted by `AutomationDispatcher`, not `RunAutomation`.** The
+  dispatcher's constructor gained `LoggerInterface` and `Redactor`, and the service provider wires
+  them.
+- **`MemoryCurator::approve()` and `reject()` act only on `suggested` memories**, through a
+  conditional update. Called on anything else, they throw `MemoryNotSuggested`.
+- **`pandora:agent:run` exit codes.** `3` means the run is waiting for a human, where it used to be
+  `0`, and the command prints a warning. A cancelled or timed-out run that recorded no error message
+  exits `1`.
+- **The shared `pandora::pagination` view** passes the paginator's page name to
+  `previousPage`/`nextPage`/`gotoPage`, so a page can have a paginator that is not named `page`.
+- **Run detail** queries the parent run only when `parent_run_id` is set, and caps child runs at 25
+  with a "showing the first N of M" note.
+- **Chat tool cards** look up their execution by `run_id|tool_call_id` and show the highest attempt.
+  Only executions behind the loaded messages are fetched, and the conversation is memoised per
+  request.
+- **Usage page.** Per-model rows and totals are SQL aggregates over the whole selected period. They
+  used to be sums over the 100 newest records, mislabelled "This month" and "All time". "Recent
+  calls" is still the newest 100. The agent detail usage tab is aggregated in SQL too.
+- **N+1s removed.** The channels list eager-loads each account's agent. The channel-link page
+  eager-loads accounts. The MCP server list uses `withCount('tools')`.
+- **`pandora:flush --all` says what it deletes and what it keeps.** Memory, embeddings, skills,
+  workspaces, MCP servers and approvals, and channel accounts are never deleted. It used to warn
+  "ALL Pandora data". What it deletes has not changed.
+- **`Pandora\Testing\StoppedByCaller` extends `PandoraException`**, not a bare `RuntimeException`.
+  An architecture test now checks that every throwable in `src/` extends `PandoraException`,
+  whatever its namespace.
+- **`McpServer::$timeout_seconds` is nullable on an unsaved model** and filled on create. Read the
+  timeout that applies with `timeoutSeconds()`.
+- **The fallback chain accepts `provider:model`** as well as `provider/model`, matching the
+  `AgentBlueprint::fallback()` docblock and the quick start. A colon names a provider only when the
+  part before it is a configured provider key, so a bare `llama3:8b` stays on the agent's own
+  provider.
+- **Database service containers have real readiness checks**: `mysqladmin ping` over TCP, MariaDB's
+  `healthcheck.sh --connect --innodb_initialized`, and `pg_isready` over TCP. They used to use
+  `--health-cmd="exit 0"`, which reported healthy the moment the container started.
+- **The object-storage test helper skips only on an AWS SDK error**, meaning the endpoint did not
+  answer. It used to catch any `Throwable` from bucket setup and skip, so a typo in the helper
+  skipped all the object-storage tests. On a leg that requires `s3`, even an SDK error fails.
+- **`Mcp/UntrustedDescriptionTest`'s Blade-escaping check is unconditional.** It used to skip when
+  the MCP view did not exist, so moving the view would have retired a security test silently. Now
+  that fails it.
+
+- **ADR-0018 supersedes ADR-0010.** Deployment policy, budgets and approval expiry included, is
+  configuration; runtime state lives on the row it describes. `pandora_settings` is migrated and
+  unused, and there is no `pandora:doctor`. Dated amendments record what shipped in ADR-0002, 0003,
+  0005, 0007, 0008, 0009, 0011, 0013, 0014, 0015 and 0016 (criterion 31).
+- **The guides describe the code as it is (criterion 30).** New guides for delegation, tenancy,
+  context and control-center access. Every command a guide tells you to run was run and its output
+  quoted, or is marked as needing a live provider. The README and guides no longer claim live
+  streaming in the packaged UI, egress control, eight built-in tools, or a context argument that
+  reached the model.
+- **Architecture docs match the code**: the job list, stalled-run handling, budget scopes and lock
+  TTL (`execution-model.md`); the module and page maps and installation modes (`overview.md`); run
+  access, page gates, MCP server gatekeeping and the abilities that gate no page
+  (`security-model.md`); the four events that ship (`realtime-model.md`).
+- **`config/pandora.php` comments that described behaviour the code does not have are corrected**:
+  the control center is on by default, agent definitions sync lazily, the packaged pages poll
+  unconditionally, `runs.lock_ttl_seconds` must stay above the worker's `--timeout`, and nothing in
+  the run path calls the `Summariser`.
+- **`ImmutableRecord::cannotDelete()`** says a record "cannot be deleted through the model". It used
+  to blame a retention pruner that does not exist.
+- **`pandora:status`** reports single-tenant or multi-tenant from the bound resolver and whether
+  strict mode is enforced, instead of "enabled" from `pandora.tenancy.enabled`, which gates nothing.
+  It reports that the control center polls, with the interval, and separately whether broadcast
+  events are emitted, instead of "Realtime: enabled" from the flag alone. **`pandora:install`** no
+  longer says Reverb streams runs live, and lists `usage.view` among the default grants.
+
 ### Fixed
 
 - **`Pandora::version()` reports the installed release.** It returned `0.1.0-dev` in every release
-  through v0.2.2, so `pandora:status`, the dashboard and the control-center footer all showed it.
+  through v0.2.2, so `pandora:status`, the dashboard and the control center footer all showed it.
   The number now lives in `Pandora::VERSION`, and `Feature/VersionTest` fails until it matches the
   first `## vX.Y.Z` heading here. Cutting a release now takes two edits instead of one.
+- **A repeated idempotency key on `PendingAgentRun` returns the existing run with no side effects.**
+  It used to write a second user message, retitle the conversation, overwrite the run's metadata and
+  re-queue `StartAgentRun`. If the first run had already finished, it threw `InvalidRunTransition`.
+  This affected `ChannelInbox` redeliveries. An insert race on the key now resolves to the run that
+  won.
+- **Automation dispatch failures are recorded.** An exception after the claim that is not a refusal
+  now marks the occurrence `failed`, a status that was never written before. The failure is
+  classified, redacted, logged and audited as `automation.failed`, then rethrown. It counts once
+  per occurrence toward `retry_policy.disable_after_failures`, whatever its class. A queue retry
+  re-claims a `failed` occurrence instead of hitting its own unique key and doing nothing.
+- **`cancel_previous` cancels the live run only after the autonomy budget accepts its replacement.**
+  Before, an exhausted budget left the automation with no run at all.
+- **Database event automations key their occurrence on the event**, not the current second, so two
+  events in one second produce two runs.
+- **`ChannelInbox` treats only unique violations as duplicates.** It used to report every
+  `QueryException` on the inbound insert as a duplicate. Deadlocks and timeouts now propagate.
+- **Webhook signatures.** `v1` must be a 64-character hex digest. An over-long value gets a 401
+  `malformed_signature`. It used to cause a data-too-long 500 against the 191-character nonce column
+  on MySQL and PostgreSQL. A missing or malformed signature header is recorded as a rejected delivery
+  and audited.
+- **Message and run-step sequences survive a concurrent writer.** `MessageWriter` and
+  `RunStepRecorder` lock the parent row before reading `max(sequence)`. When they own the outermost
+  transaction, they retry an insert the unique index refused. Rows remain append-only.
+- **`Skill::unmetToolRequirements()` uses `ToolReference` semantics against the registry.** `group:`
+  grants, aliases, `name@version` and deny entries are honoured, and an unregistered tool counts as
+  unmet.
+- **`Summariser` counts the transcript with a COUNT query** instead of loading it.
+- **Numeric config is cast to int.** This covers `delegation.max_depth`,
+  `delegation.max_result_length` and `memory.embeddings.dimensions`. A string
+  `PANDORA_EMBEDDING_DIMENSIONS` used to cause a `TypeError` when the hash embedder was built.
+- **`StdioTransport` sends empty JSON-RPC `params` as `{}`**, not `[]`. The v0.2.1 fix only reached
+  `HttpTransport`.
+- **`PANDORA_MCP_TIMEOUT` (`pandora.mcp.client.timeout_seconds`) takes effect.** A server row created
+  without a timeout takes the configured value. Both transports use `McpServer::timeoutSeconds()`,
+  which falls back to configuration for a row with no timeout or a zero timeout. Every row used to
+  get a literal 30 from the model.
+- **MCP discovery records health through `HealthProbe`.** One failed discovery degrades the server,
+  a second consecutive failure makes it unhealthy, and a successful discovery makes it healthy again
+  and resets `consecutive_failures`. Before, one failed discovery marked the server unhealthy and the
+  counter was never reset.
+- **`pandora:flush --tenant` keeps deployment-wide tables.** It used to delete the model catalog and
+  provider health for every tenant. Those tables have no `tenant_id`, so under `--tenant` they are
+  now skipped and reported as skipped.
+- **`ObjectStorage` no longer treats a prefix ("folder") as a file.** `read()`, `stream()`, `size()`
+  and `delete()` check `fileExists()`, not `exists()`, so reading a prefix is refused instead of
+  returning `''`.
+- **`ApprovalsIndex::approve()` refuses an unknown scope** with a message. It used to throw a
+  `ValueError` (HTTP 500).
+- **Saving an automation's Overview tab as a user without `prompts.view`** no longer blanks the
+  prompt.
+- **The `FakeMcpServer` docblock** shows the binding that takes effect (`HttpTransport` /
+  `StdioTransport`). Binding `McpTransportContract` never reached the factory.
+- **The release workflow read `## v1.0.0-rc.1` as version `1.0.0`**, and would have tagged and
+  published a full `v1.0.0` release. A SemVer pre-release suffix is now captured whole and published
+  with `--prerelease`. A first version heading that does not parse (`## v1.0.0rc1`,
+  `## v1.0.0+build`) fails the job. It used to release a prefix of itself, or fall through to an
+  older heading that was already tagged.
+- **Release notes match the version heading exactly.** The match used to be a regex prefix, so
+  releasing `v1.0.0` with a `## v1.0.0-rc.1` section below it would have appended the RC's notes to
+  the final release.
+
+- **Webhook deliveries are verified and dispatched inside their automation's tenant.** In a
+  non-strict multi-tenant deployment the unauthenticated request usually resolves no tenant, so a
+  tenant's webhook started a run with `tenant_id` null. (`WebhookReceiver`; `Automation/TenancyTest`)
+- **`PANDORA_TENANCY_STRICT=off` means off.** The binding cast the value with `(bool)`, so `off`,
+  `no` and `false` turned strict mode on. `TenantManager` now reads it with the same boolean
+  semantics as the other switches. (`Security/StrictTenancyTest`)
+- **An `unknown` health probe no longer counts as a failure.** The `laravel-ai` adapter always
+  reports unknown, so every `laravel-ai` connection degraded after a few probes and the router
+  refused it. (`Providers/ProviderHealthTest`)
+- **The MCP namespace error names the separator.** It told an operator dashes were allowed about a
+  namespace refused for containing one.
+
+### Removed
+
+- **The architecture-test exemption that let the MCP server controller call a tool's `authorize()`
+  itself.** The MCP server now goes through `ToolGatekeeper` like every other caller. It still
+  executes without a run, and that exemption remains, named in `ModuleBoundaryTest`.
+
+- **Configuration keys nothing read.** Setting any of them never changed anything:
+  `api.*` (there is no HTTP API), `agents.discovery.*`, `delegation.child_timeout_seconds`,
+  `runs.iteration_timeout_seconds`, `runs.stalled_after_seconds`, `runs.tries`,
+  `queues.interactive`, `queues.memory`, `security.expose_internal_errors`, `retention.*` (there is
+  no retention pruner) and `logging.channel`, with their environment variables.
+
+### Upgrading
+
+`composer update michal78/laravel-pandora`, then `php artisan pandora:install` to publish the new
+migration, then `php artisan migrate`. Then go through this list. Every item is a behaviour a
+deployment could have relied on.
+
+1. **MCP server: exposed `high` or `critical` tools are refused.** Suppose a tool in
+   `pandora.mcp.server.exposed_tools` has a risk in `pandora.approvals.required_for` (default
+   `high`, `critical`). Calls to it now fail with JSON-RPC `-32001` ("requires human approval, which
+   cannot be granted over MCP"). If that tool should be callable over MCP, say so in your
+   `ToolPolicy`: return `PolicyDecision::allowWithoutApproval(...)` for it, for example when
+   `$context->agent->slug === 'mcp-server'`. Your `ToolPolicy` and `pandora.tools.tenants`
+   restrictions now apply to MCP calls too. Check that they do not refuse tools you expose on purpose.
+2. **Duplicate global MCP namespaces block discovery.** Before you upgrade, look for duplicates:
+   `SELECT namespace, COUNT(*) FROM pandora_mcp_servers WHERE tenant_id IS NULL GROUP BY namespace
+   HAVING COUNT(*) > 1`, and the same for `slug`. Use your own table prefix if it is not `pandora_`.
+   Rename one server in each pair, then run `pandora:mcp:discover`. Until you do, discovery for
+   those servers is refused. Approving or resolving a shared tool name is refused too, unless one
+   agent approval picks out a single tool.
+3. **Workspace disks must exist.** Every disk named by a workspace row or by
+   `pandora.workspaces.roots.*.disk` must be in `filesystems.disks` with a `driver`. A misspelled
+   disk used to fall back to local; it now raises `WorkspaceDenied` (`disk_not_configured`). Files
+   written under the old fallback are on the local disk of whichever container served the request.
+   Find them there and move them to the disk you meant.
+4. **`AutonomyBudget::disable()` requires a third argument.** Host code that calls it directly must
+   pass `DisabledBy::AutonomyBudget` or `DisabledBy::RetryPolicy`.
+5. **The `AutomationDispatcher` constructor gained `LoggerInterface $logger` and
+   `Redactor $redactor`.** The service provider wires them. Hosts that construct the dispatcher by
+   hand must pass them. `RunAutomation` no longer counts failures itself.
+6. **Audit consumers: retry-policy disables are `automation.failure_limit_reached`.** They used to
+   be `automation.budget_exhausted`, which now means only the autonomy budget. Dispatch failures add
+   `automation.failed`. Update alerting or reports that match on the old action.
+7. **`PANDORA_*_ENABLED=1` means on.** So do `on`, `yes` and `true`. `0`, `off`, `no`, `false`
+   and an empty value mean off. Anything else falls back to the default. A deployment that relied on
+   `PANDORA_AUTOMATION_ENABLED=1` meaning off (knowingly or not) will find automation running. Check
+   every Pandora switch in your environment before you deploy.
+8. **`MemoryCurator::reject()` on an `active` memory throws `MemoryNotSuggested`.** Use `forget()`
+   to remove an active memory. `approve()` on anything but a `suggested` memory throws too.
+9. **`pandora:agent:run` exit codes.** `0` means finished. `3` (`AgentRunCommand::WAITING`) means
+   waiting for approval, waiting for the user, or paused; it used to be `0`. `1` means failed, and
+   now includes a cancelled or timed-out run that recorded no error message. Scripts must treat `3`
+   as "waiting for a human", not as success or failure.
+10. **Run view and cancel are restricted (`RunAccess`).** A run that belongs to another user's
+    conversation now answers 403. Cancelling from the runs list or the run page needs the run's own
+    actor or `pandora.runs.trace.view`. Grant `pandora.runs.trace.view` to operators who read or
+    cancel other people's runs. Tool arguments and results in the run trace now need
+    `pandora.tools.io.view`, which is denied by default.
+11. **The Workspaces page needs `pandora.workspaces.access`.** Grant it to people who should see the
+    page. They used to need only `pandora.access`.
+12. **The MCP page needs `pandora.mcp.manage`** to open, not only to act. Grant it to people who
+    should see the page.
+13. **The MCP page's Approve needs the hash it showed.** If you override
+    `pandora::livewire.mcp-index`, the Approve button must call `approve(toolId, schemaHash)` with
+    the hash from `\Pandora\Mcp\SchemaHash::ofTool($tool)`. A missing or mismatched hash is refused.
+14. **The per-agent chat gate is enforced when defined.** If you define `pandora.chat.agent.{slug}`
+    gates, they now take effect on the chat page, where they used to be ignored. Check that they
+    return what you intend. Hosts that never defined one see no change.
+15. **A framework preamble over budget fails the run.** An agent whose `context_budget_tokens` is
+    smaller than its own instructions plus the framework preamble (about 200 tokens) now fails its
+    runs with `InvalidConfiguration`. It used to run without its instructions. Raise the budget if
+    that happens. Custom context providers are unaffected: `ContextSection::$required` defaults to
+    `false`.
+16. **Run the new migration.** `0001_01_01_000031_name_pandora_embeddings_vector_index_by_prefix`
+    acts only on PostgreSQL with a non-default `table_prefix`. If you publish migrations,
+    `pandora:install` publishes it.
+17. **`PANDORA_MCP_TIMEOUT` applies to new server rows created without a timeout.** Existing rows keep
+    the timeout already stored, which is the old default of 30. To move them to the configured value,
+    set `timeout_seconds` on those rows.
+18. **`pandora:flush --tenant` no longer clears the model catalog or provider health.** Run
+    `pandora:flush --all` without `--tenant` to clear them.
+19. **Custom view overrides.** If you override `pandora::pagination`, pass
+    `$paginator->getPageName()` to `previousPage`/`nextPage`/`gotoPage`, or the run trace paginator
+    will not page. If you override `pandora::livewire.chat`, `$toolExecutions` is now keyed by
+    `Chat::executionKey($message->run_id, $message->tool_call_id)`, and `$hasEarlierMessages` is
+    provided. If you override `pandora::livewire.run-detail`, `$steps` is now a
+    `LengthAwarePaginator` (use `total()` for the count), and `$canViewToolIo`, `$canCancel` and
+    `$childRunCount` are provided.
+20. **MCP clients that worked around the missing handshake** can drop the workaround: `initialize`
+    now answers.
+21. **Releases: a pre-release heading cuts a pre-release.** For maintainers, a `## v1.0.0-rc.1`
+    heading in this file tags `v1.0.0-rc.1` and publishes it as a GitHub pre-release. Composer
+    normalises it as `1.0.0-RC1`. A first version heading that does not parse as
+    `## vX.Y.Z[-pre.release]` fails the release job instead of publishing anything.
+22. **Contributors: CI skip counts are asserted.** If you add a test to a file that skips on some leg
+    (an object-storage, pgvector, row-lock or concurrency test), move the `--expect-skipped` count for
+    the affected legs in `.github/workflows/tests.yml` with it. Read the step summary before you
+    change a number. To run an infrastructure leg locally and be sure it ran, set the variables CI
+    sets. For example:
+    `PANDORA_CI_REQUIRES=s3 PANDORA_TEST_S3_ENDPOINT=http://127.0.0.1:9000 vendor/bin/pest`.
+
+23. **Delegated runs under an autonomous parent ask or are refused.** A child of an
+    `act_with_approval` automation pauses for approval on mutating tools, and a child of an
+    `observe_only` or `suggest` parent is refused them. A delegate that used to act unattended will
+    now wait for a human or report instead.
+24. **Remote tools obey the deny list and the delegation intersection.** An agent that denies
+    `group:mcp` or a namespaced remote tool loses it even when it is approved. A delegated run
+    reaches a remote tool only if both its parent's agent and its own hold a live approval for it:
+    approve the tool for both with `pandora:mcp:approve {tool} {agent}`.
+25. **`PANDORA_TENANCY_STRICT=off` (or `no`, `0`, `false`) is now off.** If you set one of those and
+    relied on strict mode being on regardless, set it to `true`.
+26. **Removed configuration keys.** A published `config/pandora.php` that still has them boots
+    unchanged; they are ignored, as they always were. To tidy up, delete the `api`, `retention` and
+    `logging` blocks and `agents.discovery`, `delegation.child_timeout_seconds`,
+    `runs.iteration_timeout_seconds`, `runs.stalled_after_seconds`, `runs.tries`,
+    `queues.interactive`, `queues.memory` and `security.expose_internal_errors`, and the
+    variables `PANDORA_API_ENABLED`, `PANDORA_API_PREFIX`, `PANDORA_AGENT_DISCOVERY`,
+    `PANDORA_DELEGATION_TIMEOUT`, `PANDORA_QUEUE_INTERACTIVE`, `PANDORA_QUEUE_MEMORY`,
+    `PANDORA_EXPOSE_INTERNAL_ERRORS` and `PANDORA_LOG_CHANNEL`. Job tries and timeouts come from the
+    worker's `--tries` and `--timeout`; keep `pandora.runs.lock_ttl_seconds` above `--timeout`. Run
+    jobs use `PANDORA_QUEUE_AGENTS` and tool jobs `PANDORA_QUEUE_TOOLS`; nothing ever ran on the
+    interactive or memory queues.
+27. **Code that matched the old `ImmutableRecord` delete message** must match the new text.
+
 
 ## v0.2.2 — 2026-12-05
 
@@ -46,9 +473,19 @@ them.
   configured ability that gates nothing. `ControlCenterGatingTest`, the security model, the support
   statement and the roadmap say so.
 
+  *Correction, added later:* `tools.manage` was not the only one. `pandora.settings.manage`
+  authorizes the `pandora.system` broadcast channel, and no event broadcasts on that channel, so
+  granting or withholding it changes nothing a person can see. `audit.view` gates the contract only;
+  there is still no audit page. See `docs/product/support-statement.md`.
+
 **Upgrading:** `composer update michal78/laravel-pandora`. No migrations. To use strict tenancy,
-add `'strict' => env('PANDORA_TENANCY_STRICT', false)` under `tenancy` in a published
-`config/pandora.php`.
+set `PANDORA_TENANCY_STRICT=true`.
+
+*Correction, added later:* this section originally said to add
+`'strict' => env('PANDORA_TENANCY_STRICT', false)` under `tenancy` in a published
+`config/pandora.php` by hand. That is unnecessary. Since v0.2.0, Pandora merges its defaults
+recursively under a published file, so `tenancy.strict` reaches the application whether your file
+has it or not. Add the key only if you want the published file to show it.
 
 
 ## v0.2.1 — 2026-11-07
@@ -338,6 +775,19 @@ context a real worker would have had to re-establish for itself.
   the refusal from it meant a change made for one purpose silently weakened another. Narrowing
   `redact_keys` now narrows redaction and cannot touch this.
 
+  The baseline (`ReadConfigTool::NEVER_READABLE`) refuses any requested key that contains, as a
+  case-insensitive substring anywhere in the dotted key, one of: `password`, `secret`, `token`,
+  `api_key`, `apikey`, `authorization`, `credential`, `private_key`, `access_key`, `refresh_token`,
+  `bearer`, `passphrase`, `signature`. Every entry in `pandora.security.redact_keys` is added to
+  that list.
+
+  **Upgrading:** an entry in `pandora.tools.readable_config` that matches the baseline or
+  `redact_keys` is now refused, and the agent gets a tool failure naming the entry. The match is a
+  substring, so it also catches harmless keys. For example, `token` matches `max_tokens`, and
+  `signature` matches anything with "signature" in its name. Remove the entry from
+  `readable_config`. If an agent really needs a value like that, give it a dedicated tool that
+  returns the value and nothing else.
+
 ### Fixed
 
 - **`pandora:tool:list` no longer prints `required` for tools that need no approval.**
@@ -543,7 +993,7 @@ See `docs/development/fake-boundaries.md` for the full inventory of what the tes
 structurally cannot prove.
 
 
-## Phase 9 — Hardening, first pass
+## Phase 9 — Hardening, first pass (shipped in v0.1.0)
 
 ### Fixed
 
@@ -594,7 +1044,7 @@ only ones that could have said so.
   the official image and owes nothing to a vendor's distribution policy.
 
 
-## Phase 6 — MCP walkthrough fixes
+## Phase 6 — MCP walkthrough fixes (shipped in v0.1.0)
 
 Driving the MCP half of `phase-6-walkthrough.md` against real servers found that the MCP **client**
 had never worked outside the test suite. Two of the entries below are that.
@@ -607,9 +1057,31 @@ had never worked outside the test suite. Two of the entries below are that.
   the tool. The separator has to be reserved *and* legal in a provider's grammar; `-` is both and
   `_` is not, because core tool names are full of underscores.
 
-  **Upgrading:** every `namespaced_name` changes, and the namespaced name is part of the schema
-  hash — so the next discovery reports every remote tool as changed and revokes its approvals. That
-  is correct (an approval names a specific string) and it means re-approving everything once.
+  **Upgrading.** Who is affected: this change (commit `cba2dc0`, 2026-08-10) predates v0.1.0, so
+  no Packagist release ever used `.`. Only installations that tracked the development branch before
+  v0.1.0 and had approved remote tools need to do anything. For them:
+
+  1. **Run `pandora:mcp:discover` for every server right after upgrading.** Until discovery runs,
+     the stored `namespaced_name` keeps its dot, and approved tools are still offered to the model
+     under the dotted name. The provider rejects that name with the same `400 Invalid
+     'tools[0].function.name'`. The gatekeeper could not resolve it either, because a name without
+     `-` is looked up in the core registry.
+  2. **Rename any server whose namespace contains `-`.** `-` is now the separator, so it may not
+     appear in a namespace. `Namespacing::qualify()` throws `McpDenied` (`invalid_namespace`) for
+     such a server, which aborts discovery for that server and leaves its tools under their old names.
+     Give it a namespace of lowercase letters, digits and `_`, then discover it.
+  3. **Expect remote tools whose own name contains `-` to disappear.** Discovery now skips them as
+     unpublishable, and the existing rows are marked withdrawn (`available = false`). Their approvals
+     are not revoked and no `mcp.schema_changed` is recorded. The tools just stop being offered, and
+     only the `skipped` count in `mcp.discovery_completed` says so. No setting can bring them back:
+     the server would have to rename the tool.
+  4. **Re-approve every tool that discovery reports as changed.** The namespaced name is part of the
+     schema hash, so every renamed tool comes back changed and its approvals are cleared. That is
+     correct: an approval names a specific string. Approval is per agent, per tool, and there is no
+     bulk path. Approve each pair from the MCP page, or run
+     `pandora:mcp:approve {tool} {agent} --hash=<hash>` once per agent and tool. `{tool}` is the new
+     namespaced name, for example `ledger-lookup_invoice`. `--hash` is optional, and it refuses the
+     approval if the tool has moved since you read the hash.
 - **Remote tool arguments reached the far end.** `RemoteTool` declares only `arguments` in its
   rules, and Laravel's validator returns only the keys it has rules for — but a model forms its call
   against the schema the *server* advertised, so its arguments are top-level and were stripped
@@ -654,7 +1126,7 @@ had never worked outside the test suite. Two of the entries below are that.
   is an unconfigured one.
 
 
-## Phase 8 — Channels and extensions (in progress)
+## Phase 8 — Channels and extensions (shipped in v0.1.0)
 
 ### Added
 
@@ -710,7 +1182,7 @@ had never worked outside the test suite. Two of the entries below are that.
   `features` and `abilities` arrays replaced the package's outright.
 
 
-## Phase 7 — Workspaces on object storage (in progress)
+## Phase 7 — Workspaces on object storage (shipped in v0.1.0)
 
 ### Added
 
@@ -744,6 +1216,13 @@ had never worked outside the test suite. Two of the entries below are that.
 - `pandora.features.workspaces` **defaults to on**, which un-defers the Workspaces page and the
   agent's **Workspace** tab.
 
+  **Upgrading:** to keep workspaces off, set `PANDORA_FEATURE_WORKSPACES=false`. With the feature
+  on, the page opens only for holders of `pandora.workspaces.access`, which is denied by default.
+  Workspace tools reach an agent only when the agent is granted them and has a workspace attached.
+  The shipped root `local` writes under `pandora-workspaces/` on the `local` disk. Change it with
+  `PANDORA_WORKSPACE_DISK` and `PANDORA_WORKSPACE_PREFIX`, or remove it from
+  `pandora.workspaces.roots`.
+
 ### Changed
 
 - A workspace's `disk` and `root_path` are **immutable after creation**. Everything else — name,
@@ -774,10 +1253,25 @@ had never worked outside the test suite. Two of the entries below are that.
   filename. The store's own type and the extension are both chosen by whoever wrote the file, and
   in a workspace that is a model.
 
-## Phase 6 — Delegation and MCP (unreleased)
+## Phase 6 — Delegation and MCP (shipped in v0.1.0)
 
 ### Added
 
+- **Delegation: the `delegate_to_agent` tool** (`medium` risk). An agent can start a run on another
+  agent and wait for its answer. The child's abilities are the **intersection** of the parent run's
+  and the child agent's, computed once at delegation and frozen on the child row. Layer 2 of the
+  gatekeeper enforces the intersection alongside the agent's own allowlist, so a delegated run is
+  narrowed twice. `null` means not delegated. `[]` means delegated and allowed to call nothing.
+- **Who may be asked is a per-agent allowlist**, empty by default (`delegation_policy`). Depth is
+  bounded by `pandora.delegation.max_depth` (env `PANDORA_MAX_DELEGATION_DEPTH`, default 2). Going
+  deeper denies the tool, and the parent keeps running. A delegation back into its own ancestry is
+  refused. A child's result is redacted, bounded by `pandora.delegation.max_result_length` (8,000
+  characters), delivered in the tool role, and never threaded into the parent's conversation. The
+  actor travels down unchanged.
+- **Migrations `0026` and `0027`.** `0001_01_01_000026_add_delegation_to_pandora_runs_table` adds
+  `effective_tools` and `delegated_tool_execution_id` to runs.
+  `0001_01_01_000027_add_delegation_policy_to_pandora_agents_table` adds `delegation_policy` to
+  agents.
 - **An MCP client**: servers, transports, discovery, per-agent approval, namespacing and health.
   Remote tools reach a run as ordinary tools — same validation, same policy, same execution row,
   same redaction.
@@ -786,8 +1280,14 @@ had never worked outside the test suite. Two of the entries below are that.
   itself: the approval is cleared, `mcp.schema_changed` is recorded at `warning`, and the tool fails
   closed until a human approves the new version.
 - **A Pandora MCP server**, off by default, exposing only what an allowlist names and authorizing
-  every call against the actor behind the token.
-- **Skill discovery from MCP** — instructions only, disabled, attached to nobody (ADR-0008).
+  every call against the actor behind the token. *Correction, added later:* it authorized calls
+  through the tool's own `authorize()` only, not through `ToolGatekeeper`, so an exposed `high` or
+  `critical` tool needed no approval. Fixed after v0.2.2; see **Unreleased**.
+- **`SkillDiscovery`**, which turns a remote server's skills into instructions only: disabled and
+  attached to nobody (ADR-0008). *Correction, added later:* this entry used to read "Skill discovery
+  from MCP", as though it shipped as a feature. The class and its tests shipped, but nothing calls
+  it. No command, no step of `pandora:mcp:discover` and no schedule runs it, so no skill is ever
+  discovered from an MCP server.
 - `pandora:mcp:list`, `pandora:mcp:discover` and `pandora:mcp:approve`; the MCP page; the agent's
   **Permissions** tab.
 - **`FakeMcpServer`** in `src/Testing` — a remote server that hangs, disappears, returns oversized
@@ -823,14 +1323,24 @@ had never worked outside the test suite. Two of the entries below are that.
   and calls again: `ToolExecution::modelContent()` now falls back to
   `decision_reason`.
 
+### Changed
+
+- **`BudgetScope::Run` sums the run tree** and takes its limit from the root agent. A budget that
+  reset for each child would multiply with every level of depth.
+
 ### Upgrading
 
+- **Run the two delegation migrations** (`pandora:install` publishes migrations that are missing,
+  then `migrate`). Nothing delegates until an agent is granted `delegate_to_agent` and names the
+  agents it may ask in `delegation_policy.allow` (`AgentBlueprint::delegatesTo([...])`).
+- **A delegating run's token and cost budget covers its children.** If a parent agent's run budget
+  was sized for its own calls, raise it before granting `delegate_to_agent`.
 - **If you published `config/pandora.php` before this release**, your provider
   list predates `RunToolLoopProvider`. The package appends it when your list
   omits it, so nothing breaks and no action is required — but adding it
   explicitly keeps the file honest about what runs.
 
-## Phase 5 — Memory and context (unreleased)
+## Phase 5 — Memory and context (shipped in v0.1.0)
 
 An agent that remembers is an agent that will repeat something, so the security
 question changes from "may this actor do this?" to "whose was this, and who is
@@ -869,6 +1379,9 @@ longer in the room.
   choosing a root, and a UI field that accepts a root path accepts `/`.
 - **Memory page**, and the agent's Skills and Memory tabs. The Workspaces page
   and the agent's Workspace tab say the feature is coming.
+- **`pandora_skills` and `pandora_agent_skills`**
+  (`0001_01_01_000025_create_pandora_skills_table`). A skill is stored as instructions only and
+  attached to agents through the pivot. ADR-0008 records that nothing composes a skill into a prompt.
 
 ### Fixed
 
@@ -907,7 +1420,12 @@ longer in the room.
   `pandora.access` broadly and `pandora.memory.manage` narrowly were affected;
   no configuration change is needed to take the fix.
 
-## [Unreleased]
+  **Upgrading:** people who held only `pandora.access` now get 403 on the
+  Memory page, and its sidebar entry is hidden from them. Grant
+  `pandora.memory.manage` to whoever should read memories. That ability also
+  lets them approve and forget memories, so grant it narrowly.
+
+## Phases 0–4 — Kernel, tools, providers, agents and automation (shipped in v0.1.0)
 
 ### Added
 - **Phase 0 — Discovery and architecture.** Product vision, feature-parity matrix (69 capabilities
@@ -1131,6 +1649,30 @@ longer in the room.
   re-authorized at execution time, not only when it was decided.
 - Tool arguments and results are redacted in run steps, broadcasts, approval cards and the audit
   log. Only the copy that will be executed keeps its real values.
+
+### Upgrading
+
+These phases predate the first release. Only installations that tracked the development branch
+before v0.1.0 were running the earlier behaviour. They should know about these changes:
+
+- **Autonomy levels are enforced on autonomous runs (Phase 4).** `autonomy_level` was stored from
+  Phase 1 and read by nothing. Every run started by an automation or a `Pandora::on()` binding now
+  runs at the lower of the agent's level and the automation's level. At `observe_only` or `suggest`,
+  every tool above `low` risk is denied. At `act_with_approval`, every such tool pauses for a human.
+  Interactive runs (chat, console, API) are not affected. The agents column defaults to `suggest`,
+  and an agent created in the control center starts at `observe_only` (Phase 3.5), so **by default
+  an automation can only read.** For an agent that must change something from an automation, raise
+  its autonomy (`AgentBlueprint::autonomy(AutonomyLevel::ActWithApproval)` or the agent's Limits &
+  Autonomy tab), and the automation's own level too.
+- **Public date types are `CarbonInterface` (Phase 4).** Pandora's parameters and return types that
+  were `Illuminate\Support\Carbon` are now `Carbon\CarbonInterface`, so hosts using
+  `Date::use(CarbonImmutable::class)` work. Code that overrides or implements one of these methods
+  must widen its signature to `CarbonInterface`. Code that receives a date from Pandora should type
+  against `CarbonInterface` and should not assume it can mutate the date in place.
+- **`pandora.usage.view` is granted by default (Phase 4)**, alongside `access` and `chat`, to every
+  authenticated user. It shows token counts, never costs: `pandora.costs.view` stays denied. To keep
+  the Usage page restricted, define a `pandora.usage.view` gate in your application. Your gate takes
+  precedence over Pandora's default.
 
 ### Notes
 - 728 tests / 2,509 assertions passing; PHPStan level 8 clean; Pint clean.

@@ -1,6 +1,7 @@
 # Execution Model
 
-> Status: Phase 0 (discovery).
+> Status: written in Phase 0 as the design; revised 2026-12-05 against the shipped code. Where the
+> two differed, this document now describes the code, and says so.
 
 ## 1. Core invariant
 
@@ -37,31 +38,36 @@ no-ops.
 
 ## 3. Jobs
 
-| Job | Queue | Responsibility |
+| Job | Queue key | Responsibility |
 |---|---|---|
-| `StartAgentRun` | `pandora-agents` | Resolve agent/session/tenant/actor, authorize, seed budget, → `running`, dispatch first continuation |
-| `ContinueAgentRun` | `pandora-agents` | **One** iteration: context → model → parse → dispatch tools or finish |
-| `ExecuteToolCall` | `pandora-tools` | Execute one authorized tool call, persist result, continue if last |
-| `ResumeApprovedRun` | `pandora-agents` | Consume approval decision, execute or reject, resume |
-| `ProcessIncomingChannelMessage` | `pandora-interactive` | Normalise inbound channel message, resolve identity/session, create run |
-| `RunAutomation` | `pandora-automation` | Evaluate conditions/idempotency/concurrency, create run |
-| `SummarizeConversation` | `pandora-memory` | Produce summary memory item |
-| `CurateMemory` | `pandora-memory` | Evaluate agent memory proposals |
-| `GenerateEmbedding` | `pandora-memory` | Embed a memory item (optional) |
-| `PrunePandoraData` | `pandora-maintenance` | Retention enforcement |
-| `ProbeProviderHealth` | `pandora-maintenance` | Provider reachability + latency |
+| `StartAgentRun` | `agents` | Resolve agent/session/tenant/actor, authorize, → `running`, dispatch first continuation |
+| `ContinueAgentRun` | `agents` | **One** iteration: context → model → parse → dispatch tools or finish |
+| `ExecuteToolCall` | `tools` | Execute one authorized tool call, persist result, continue if last |
+| `ResumeApprovedRun` | `agents` | Consume approval decision, execute or reject, resume |
+| `ResumeRunWithUserReply` | `agents` | Resume a `waiting_for_user` run once the user answers |
+| `RunAutomation` | `automation` | Evaluate conditions/idempotency/concurrency/autonomy budget, create run |
+| `ProbeProviderHealth` | `maintenance` | Provider reachability + latency |
 
-Queues are configurable and default to collapsing onto the application's default queue, so a plain
-`php artisan queue:work` runs everything.
+The queue key names an entry in `pandora.queues`; every entry defaults to null, which collapses onto
+the application's default queue, so a plain `php artisan queue:work` runs everything.
 
-Each job is small, has a defined `tries`/`backoff`, implements `failed()` to move the run to a proper
-terminal state, and is individually testable.
+Not jobs, despite the Phase 0 design: an inbound channel message is handled synchronously by
+`ChannelInbox::receive()`, which the channel adapter calls (typically from its own webhook
+controller), and which then dispatches an ordinary run. There is no
+summarisation job — `Pandora\Context\Summariser` exists and nothing in the run path calls it. Memory
+curation is `MemoryCurator`, driven by people from the control center, and a memory is embedded
+inline when it is approved. There is no retention-pruning job (see ADR-0002's amendment);
+`pandora:flush` is the only deletion path. `pandora:memory:sweep` expires memories on demand.
+
+The run and tool jobs declare a `backoff()` (`pandora.runs.backoff`) and a `failed()` that moves the
+run to a proper terminal state. They set no `tries` or `timeout` of their own: those are the queue
+worker's `--tries` and `--timeout`.
 
 ## 4. One iteration, precisely
 
 ```php
 // ContinueAgentRun::handle() — narrative form
-$lock = $this->runLock->acquire($runId);           // atomic cache lock, TTL > iteration timeout
+$lock = $this->runLock->acquire($runId);           // atomic cache lock, TTL > worker --timeout
 if (! $lock) return;                               // another worker owns it; do nothing
 
 $run = $this->runs->findForUpdate($runId);
@@ -113,8 +119,15 @@ Three mechanisms, because one is not enough:
    is the authority if the lock driver is unreliable.
 3. **Row locking** — `lockForUpdate()` on every state transition.
 
-The lock TTL always exceeds the per-iteration timeout, so a lock cannot expire under a live worker.
-A stalled run (owner token expired, still `running`) is detected by the health check and recovered.
+The lock TTL (`pandora.runs.lock_ttl_seconds`, 900 s) must exceed the queue worker's `--timeout`,
+which is the only per-iteration bound — Pandora sets no job timeout of its own — so a lock cannot
+expire under a live worker. That is a deployment obligation, not something the package can check.
+
+Stalled runs are detected but not recovered automatically. A run whose worker died is recovered
+when the queue retries its job (the lease has expired by then, so the retry can take it). A run whose
+job was lost entirely — removed from the queue, or out of retries without `failed()` running — stays
+in its last state; `pandora:status` warns about runs executing on an expired ownership lease
+(`RunLock::stalledRuns()`), and an operator cancels them.
 
 ## 6. Budgets and limits
 
@@ -123,11 +136,14 @@ A stalled run (owner token expired, still `running`) is detected by the health c
 | `max_iterations` | run | `timed_out` |
 | `max_tool_calls` | run | `timed_out` |
 | `max_duration_seconds` | run wall clock | `timed_out` |
-| token budget | run / conversation / agent / user / tenant / day / month | `timed_out` or refuse to start |
+| token budget | run (agent row); conversation / agent / tenant / global per `pandora.budgets.period` | `timed_out` |
 | monetary budget | same scopes | same |
-| `max_delegation_depth` | run tree | delegation tool denied |
+| `pandora.delegation.max_depth` | run tree | delegation tool denied |
 | duplicate tool call | run | call denied, model informed |
-| autonomy budget | automation/heartbeat | automation disabled, admin notified |
+| autonomy budget | automation, if it has one (null = unlimited) | automation disabled and audited; notified only if `pandora.automation.autonomy.notify` is set |
+
+There is no per-user budget scope. Run-scope limits come from the agent row; the wider scopes are
+configuration (`pandora.budgets`), not database settings (ADR-0018).
 
 Budgets are checked **before** the expensive operation and **recorded after** it. A run that would
 exceed its budget never makes the call.
@@ -151,7 +167,7 @@ Cancellation propagates to child runs.
 
 ## 8. Delegation
 
-A child run has `parent_run_id`, `delegation_depth = parent + 1`, a share of the parent's budget, and
+A child run has `parent_run_id`, `delegation_depth = parent + 1`, spends from the run tree's single budget, and
 effective abilities that are the **intersection** of parent and child agent permissions. The parent
 enters `waiting_for_tool`. The child's structured result is appended to the parent as a tool result.
 Cancelling a parent cancels its children.

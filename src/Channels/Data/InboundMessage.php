@@ -9,9 +9,13 @@ namespace Pandora\Channels\Data;
  *
  * Every field here is untrusted input at the grade of a fetched web page: text
  * a stranger typed, a display name a stranger chose, identifiers a remote
- * system minted. `text` reaches a model labelled as foreign content and never
- * as instruction; `participantDisplayName` is escaped wherever it is rendered
- * and is privileged nowhere.
+ * system minted. `text` is used only once the sender's identity is linked to a
+ * host user, and then it becomes that user's turn in the conversation, exactly
+ * as a message typed into the web chat would -- it is not wrapped as foreign
+ * content. What bounds it is the actor: tools authorize against the linked
+ * user, never the channel. `participantDisplayName` is escaped wherever it is
+ * rendered and is privileged nowhere. `attachments` and `raw` are accepted
+ * from adapters but `ChannelInbox` currently neither stores nor uses them.
  *
  * There is no actor, user, email or tenant field, and that is the point. An
  * adapter reports what the remote system said; who that is -- if anyone -- is

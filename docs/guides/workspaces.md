@@ -46,7 +46,15 @@ smaller package.
 
 Refusals name the relative path the caller supplied and never the resolved
 one. Saying where a symlink pointed confirms both that the file exists and
-where the root is.
+where the root is. The operator is told: the `workspace.containment_violation`
+audit entry for an escaping path records the resolved target as `resolved_to`.
+From a scratch application, reading a symlink that points at `/etc/hostname`:
+
+```
+Pandora\Exceptions\WorkspaceDenied: Workspace path [link.txt] was refused (outside_root).
+
+workspace.containment_violation critical {"path":"link.txt","reason":"outside_root","resolved_to":"\/etc\/hostname"}
+```
 
 ## Quotas
 
@@ -54,6 +62,13 @@ Claimed before the bytes land, by a conditional increment rather than a
 read-then-write. Checking `used_bytes` and then writing is a race whose window
 is a database round trip, and it fails under exactly the load that made you set
 a quota. Two writers racing for the last bytes cannot both see room.
+
+A write over quota is refused before anything is written, and recorded as
+`workspace.quota_exceeded`:
+
+```
+Pandora\Exceptions\WorkspaceDenied: Writing [big.txt] needs 2000 more bytes than the workspace quota of 1024 allows.
+```
 
 A refused or short write gives the reservation back, so failures do not shrink
 a workspace a little at a time until it is full of nothing.
@@ -148,6 +163,17 @@ $workspace = Workspace::query()->create([
 $agent->update(['workspace_id' => $workspace->getKey()]);
 ```
 
+`disk` must name a disk that `config/filesystems.php` defines with a `driver`
+(an empty `disk` means local). A misspelled disk used to be treated as local and
+wrote to whichever container served the request; it is now refused the moment
+the workspace is used, with reason `disk_not_configured`:
+
+```
+Pandora\Exceptions\WorkspaceDenied: The workspace disk [s4] has no driver configured. Define it under filesystems.disks, or correct the disk name.
+```
+
+The same applies to the `disk` of every entry in `pandora.workspaces.roots`.
+
 `disk` and `root_path` are operator configuration and nothing an agent says
 reaches them. The root is what every containment check is measured against; a
 root an agent could influence is not a boundary, it is a suggestion.
@@ -181,8 +207,11 @@ is beneath it (ADR-0013):
   key for the same bytes, so keys are normalised lexically instead — `..` is
   refused rather than resolved, along with absolute, scheme-shaped and
   backslash-separated keys.
-- **An unreachable disk is a tool error, never a fallback.** The run continues
-  and the agent is told it cannot use files. Nothing is written locally instead:
+- **An unreachable disk is a tool error, never a fallback.** Each storage call
+  converts a store failure into `WorkspaceDenied` (`disk_unavailable`); there is
+  no pre-flight availability check (`WorkspaceStorage::assertAvailable()` exists
+  but nothing calls it), so the failure surfaces on the first operation. The run
+  continues and the agent is told it cannot use files. Nothing is written locally instead:
   that file would exist on one container while every other node read past it.
 - **MIME still comes from the bytes.** An object's `Content-Type` is chosen by
   whoever uploaded it, exactly like a file extension, and nothing consults it.
@@ -225,7 +254,14 @@ $files->delete('reports/q1.csv');
 ```
 
 Every method throws `WorkspaceDenied` rather than returning false, so a refused
-path cannot be mistaken for an empty file.
+path cannot be mistaken for an empty file. `write()` returns the location it
+wrote to.
+
+**On a local disk, the parent directory must already exist.** Nothing creates
+directories: `write('reports/q1.csv', …)` into a workspace with no `reports/`
+directory is refused with `not_found`. On object storage there are no
+directories, so the same call succeeds. The built-in `write_file` tool inherits
+this difference.
 
 The control center browses through this same class, which means it is subject
 to exactly the same containment rules as an agent. A page that could show a file
@@ -237,7 +273,10 @@ the whole point of the root is that nobody finds out.
 Two separate acts, and both are needed:
 
 1. **Attach the workspace.** On the agent's **Workspace** tab, pick one and
-   save. An agent holds **at most one**, and none by default.
+   save (this needs `pandora.agents.manage`, and is audited as
+   `agent.workspace_attached` / `agent.workspace_detached`). An agent holds **at
+   most one**, and none by default. While `pandora.features.workspaces` is off
+   the tab is shown as pending instead.
 2. **Grant the file tools.** `list_files`, `read_file` and `write_file` are
    built-ins like any other: registering them installs them, it does not grant
    them, so each has to be in the agent's tool allowlist.
@@ -306,7 +345,7 @@ whoever wrote the file, and in a workspace that whoever is a model.
 ## Audit actions
 
 `workspace.created` · `workspace.updated` · `workspace.deleted` (`warning`) ·
-`workspace.file_downloaded` ·
+`workspace.recounted` · `workspace.file_uploaded` · `workspace.file_downloaded` ·
 `workspace.file_written` · `workspace.file_deleted` ·
 `workspace.access_denied` · `workspace.quota_exceeded` (`warning`) ·
 `workspace.containment_violation` (**`critical`**)
@@ -315,6 +354,20 @@ A containment violation is critical rather than warning because it is either a
 bug in the containment check or somebody probing, and both deserve to wake
 somebody up.
 
+`workspace.access_denied` is also written, at `info`, when a write checks
+whether its target already exists and it does not — so every first write of a
+new file leaves one beside its `workspace.file_written`. It is noise, not a
+refusal.
+
 ## Abilities
 
-`pandora.access` to view; `pandora.workspaces.access` to recount or manage.
+`pandora.workspaces.access` (on top of `pandora.access`) to see the Workspaces
+page at all — it is checked on mount and on every render — and to create, edit,
+remove, recount, browse, upload and download. The download route checks the
+same ability. It is denied by default, so nobody sees workspaces until you
+define the gate. Attaching a workspace to an agent is an agent edit and needs
+`pandora.agents.manage`.
+
+There are no artisan commands for workspaces; the output quoted in this guide
+was produced by calling `WorkspaceFiles` from tinker in a scratch Testbench
+application.

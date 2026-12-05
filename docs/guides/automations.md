@@ -19,11 +19,36 @@ or `Kernel`. But something has to call Laravel's scheduler, which on most hosts 
 ```
 
 If that line is missing, **every automation will look broken and none of them will be**. The
-Automations page says so when nothing has ever fired, and `pandora:status` reports when the scheduler
-was last heard from, because this is by far the most common cause of "the automation doesn't work".
+Automations page says so when nothing has ever fired, and `pandora:status` shows when an automation
+last fired, because this is by far the most common cause of "the automation doesn't work":
+
+```bash
+php artisan pandora:status
+```
+
+```
+   INFO  Automation.
+
+  Enabled automations ...................................................... 1
+  Next occurrence ...................... 2026-12-06 09:00:00 Europe/Copenhagen
+  Last fired ................ never -- is `schedule:run` running every minute?
+```
+
+"Last fired" is the newest `last_run_at` across your automations, which is written only when an
+occurrence becomes a run. It is not a scheduler heartbeat: a scheduler that ticks every minute but
+finds nothing due, or whose occurrences are all skipped or refused, still reads "never". Treat the
+warning as the likeliest cause, not as proof.
 
 To drive the tick yourself instead, set `automation.schedule.enabled` to `false` and run
 `php artisan pandora:automation:tick` on your own cadence.
+
+The master switch is `automation.enabled` (`PANDORA_AUTOMATION_ENABLED`). With it off, the tick
+dispatches nothing, the webhook route answers 404 and no event listener is attached
+(`pandora:automation:run` still fires an occurrence by hand). It is read as a
+boolean: `true`, `1`, `on` and `yes` mean on; `false`, `0`, `off`, `no` and the empty string mean off.
+A value that is none of those falls back to the default, which is on. (Earlier releases read `1` and
+`on` as *off*, because they arrive from `env()` as strings.) The same reading applies to
+`PANDORA_AUTOMATION_SCHEDULE` and `PANDORA_WEBHOOKS_ENABLED`.
 
 ## 2. Anatomy
 
@@ -37,7 +62,7 @@ To drive the tick yourself instead, set `automation.schedule.enabled` to `false`
 | `autonomy_budget_runs` | How many times it may wake per window before it turns itself off |
 | `concurrency_policy` | What to do when the previous run has not finished |
 | `misfire_policy` | What to do about occurrences that were due while nothing was running |
-| `retry_policy` | How many consecutive failures before it disables itself |
+| `retry_policy` | How many consecutive *dispatch* failures before it disables itself (`disable_after_failures`, default `automation.retry.disable_after_failures`, 5) |
 
 Every automation binds to exactly one agent, and inherits that agent's model, tools, instructions and
 limits. An automation is a *schedule*, not a second kind of agent.
@@ -93,6 +118,20 @@ would learn it was broken.
 Only occurrences that became runs are charged. A condition that keeps returning false cannot burn a
 healthy automation's budget.
 
+The budget is checked before `cancel_previous` supersedes anything, so an exhausted budget leaves the
+live run alone rather than cancelling it and starting nothing.
+
+Two policies can switch an automation off, and the audit log says which fired. The autonomy budget
+records `automation.budget_exhausted`; the retry policy records `automation.failure_limit_reached`.
+Both carry `disabled_by` (`autonomy_budget` or `retry_policy`) in their metadata, set `disabled_at`
+and `disabled_reason` on the row, and notify `automation.autonomy.notify`. Re-enabling an automation
+from the Automations list resets its failure count.
+
+The retry policy counts failed *dispatches* — an occurrence that threw after it was claimed (see
+§12) — and counts each occurrence once, however many times the queue retries it. A run that was
+created and then failed on its own (a provider error, a timeout) does not count toward it, and a
+successful dispatch resets the count to zero.
+
 ## 6. Exactly once
 
 Two schedulers, a queue retry, a duplicated webhook delivery and a replayed event all converge on one
@@ -144,13 +183,25 @@ Pandora::on(OrderShipped::class)
 **In the database**, for what an operator adds at 3am: an automation of trigger type `event` with an
 `event_class`.
 
-`map()` is not optional in spirit. Without it the agent is told only the event's class name — which is
-the safe default, because an event object is application internals and frequently carries a whole
-Eloquent model. Serialising one into a prompt is how a customer's address reaches a model request
-nobody meant to send.
+What the agent is asked is `withPrompt()` if you gave one, or "`OrderShipped` fired. Decide whether
+anything needs doing, and report." A database event automation uses its `prompt` the same way.
+
+`map()` decides what of the event is *recorded*: its result is stored on the run, under
+`metadata.context.payload`, where your own code and the run record can read it. It is **not** added
+to the model's prompt — no built-in context provider reads run metadata — so the agent does not see
+the mapped values unless a tool or a custom context provider of yours fetches them. Without `map()`
+nothing of the event object is stored at all, only its class name. That is the safe default: an
+event is application internals and frequently carries a whole Eloquent model, and serialising one
+is how a customer's address ends up somewhere nobody meant it to. A database event automation
+records only the class name; it has no `map()`.
 
 Listeners are attached only for classes something actually names. Pandora never registers a wildcard
-listener, so an application with no event automations pays nothing.
+listener, so an application with no event automations pays nothing. The flip side is that listeners
+are attached once, when the application boots. A new database event automation for an event class
+nothing was listening to does not take effect in a long-lived process — a queue worker, Horizon,
+Octane — until that process restarts (`php artisan queue:restart` for workers). Adding a second
+automation for a class that already has a listener needs no restart, because the automations for a
+class are looked up each time the event fires.
 
 ## 9. Webhooks
 
@@ -169,16 +220,39 @@ clock skew, and inside it the same request can be sent as often as anybody likes
 a unique `(automation, signature)` insert — the only defence that holds behind a load balancer, where
 no single process sees every delivery.
 
+`v1` must be exactly 64 hexadecimal characters; anything else is `malformed_signature`.
+
 | Status | Meaning |
 |---|---|
-| `202` | Accepted; the run is queued. Not `200` — the work is not done |
+| `202` | Accepted. Not `200` — the work is not done |
 | `401` | Signature missing, malformed, wrong, or stale |
 | `404` | No such automation, disabled, no secret, or another tenant's |
 | `409` | Already delivered — counted on the delivery it duplicates, not stored as a second row |
 | `413` | Body over `webhooks.max_payload_bytes` |
 
 The 404 covers four different situations on purpose. A caller learning which one applied is being
-handed an oracle for enumerating your automations.
+handed an oracle for enumerating your automations. (A 404 for a slug with no automation, or a
+disabled one, leaves no record; every other rejection, including a missing or malformed signature
+header, is recorded as a rejected delivery and audited as `webhook.rejected`.)
+
+A `202` means the delivery authenticated and was handed to the dispatcher, **not** that a run
+exists. The body is `{"accepted": true, "run_id": "..."}`, and `run_id` is `null` when the
+occurrence was skipped by its condition or refused by a policy (concurrency, autonomy budget, a
+disabled agent). The occurrence row in History says which. A dispatch that throws — the `failed`
+outcome in §12 — is not caught by the controller and surfaces as a `500`; because the delivery was
+already recorded, the sender's retry of the same signed request is then answered `409`, so look at
+History rather than retrying blindly.
+
+The body is decoded (a non-JSON body is kept as `{"body": "..."}`), redacted and stored on the
+delivery, and passed to the run under `metadata.context.payload`. As with `map()` above, it is not
+added to the model's prompt; the agent is asked the automation's `prompt`.
+
+**Tenancy.** The webhook route runs only `automation.webhooks.middleware` (empty by default) — there
+is no session or user to resolve a tenant from. Under `tenancy.strict`, an automation that belongs to
+a tenant is invisible unless your `TenantResolver` can resolve that tenant from the webhook request
+itself, for example from the host name, or a middleware you add to `automation.webhooks.middleware`
+sets it. Otherwise every delivery to that tenant's automation is a `404`. Without strict mode, a
+request with no resolved tenant looks the slug up across all tenants.
 
 Secrets are generated in the control center, stored encrypted, hidden from serialisation, and shown
 **once**. Rotating invalidates every signature made with the old one, so update the sender first.
@@ -235,8 +309,13 @@ itself.
 |---|---|
 | `dispatched` | A run was created |
 | `skipped` | The condition said no, or named something unregistered |
-| `refused` | A policy said no — concurrency, autonomy budget, a disabled agent |
-| `failed` | The dispatch itself failed |
+| `refused` | A policy said no — concurrency, autonomy budget, a disabled or missing agent |
+| `failed` | The dispatch itself threw after the occurrence was claimed |
+
+A `failed` occurrence stores the error code (`reason`) and the redacted message (`error`), links the
+run if a synchronous run got far enough to create one, is logged, and is audited as
+`automation.failed`. The exception is rethrown so the queue retries the job, and a retry re-claims
+the `failed` row instead of bouncing off its own idempotency key. Every other outcome is final.
 
 ## 13. Console
 
@@ -247,6 +326,37 @@ php artisan pandora:automation:run <slug>    # fire one occurrence now
 php artisan pandora:automation:run <slug> --sync
 php artisan pandora:automation:tick          # what the scheduler calls
 ```
+
+Run against an application with one enabled cron automation and one disabled webhook automation,
+both on the quick start's `support` agent:
+
+```
+$ php artisan pandora:automation:list --all
++----------------+---------+---------+-----------+-------------------+--------------+---------------------+---------+
+| Slug           | Agent   | Trigger | Schedule  | Timezone          | Autonomy     | Next run            | Enabled |
++----------------+---------+---------+-----------+-------------------+--------------+---------------------+---------+
+| morning-digest | support | cron    | 0 9 * * * | Europe/Copenhagen | observe_only | 2026-12-06 09:00:00 | yes     |
+| order-webhook  | support | webhook | -         | UTC               | observe_only | -                   | no      |
++----------------+---------+---------+-----------+-------------------+--------------+---------------------+---------+
+
+$ php artisan pandora:automation:run morning-digest
+
+   INFO  Run [01m943fk0mf2nxbmg7smeza4p3] created.
+```
+
+An occurrence that produced no run exits `1` and says why, so a script can tell "it ran" from
+"nothing happened". Here the automation names a condition that was never registered:
+
+```
+$ php artisan pandora:automation:run morning-digest
+
+   WARN  No run was created (skipped): Automation [morning-digest] names condition [unshipped_orders], which is not registered in pandora.automation.conditions.
+```
+
+`pandora:automation:tick` prints nothing unless it queued something (`Queued N automation
+occurrence(s).`), because it runs every minute and a line a minute is a log nobody reads.
+`--sync` runs the agent in the console process and waits; without it the run is queued and the
+command returns as soon as the run row exists.
 
 A manual run bypasses the schedule and the misfire policy — you have decided the timing. It does not
 bypass the condition, the concurrency policy or the autonomy clamp, because those describe what the
@@ -260,6 +370,9 @@ its level.
 | `pandora.access` | Reading the Automations page and an automation's history |
 | `pandora.automations.manage` | Creating, editing, enabling, deleting, running, rotating secrets, promoting proposals |
 | `pandora.prompts.view` | Reading and editing what an automation asks the agent |
+
+Without `pandora.prompts.view` the prompt is never sent to the browser — not rendered, and not in the
+Livewire snapshot either — and saving the Overview tab leaves the stored prompt untouched.
 
 `pandora.automations.manage` is **denied by default**, on a fresh installation, to everybody. An
 automation acts unattended, so being able to create one is administrative by definition — which

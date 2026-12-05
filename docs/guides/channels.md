@@ -56,7 +56,8 @@ the last.
 
 ### What an operator can and cannot do
 
-An operator can **unlink**, from the Channels page. They cannot link: an
+An operator holding `pandora.channels.manage` can **unlink**, from the
+Channels page. They cannot link: an
 administrator's belief about who owns a Slack handle is not evidence, and a
 control that acted on it would make an admin screen an authentication mechanism.
 
@@ -75,20 +76,61 @@ Install an adapter, then in the control center under **Channels**:
 
 1. **Register a workspace** — pick the channel, name it, give it the remote
    system's id for the workspace, and name the credential key.
-2. Bind an agent. Also possible from the agent's own **Channels** tab.
+2. Bind an agent. Also possible from the agent's own **Channels** tab. The
+   chosen agent is looked up through the tenant-scoped `Agent` model before it
+   is written, so another tenant's agent id is refused.
 3. Enable it.
 
 All three are separate deliberate acts. A newly registered account is disabled
 and bound to nobody, and installing the extension did none of it.
 
-The credential *key* names an entry in Pandora's encrypted credential store; the
-secret never goes on the account row and is never rendered.
+The credential *key* names an entry in Pandora's encrypted credential store
+(`pandora_provider_credentials`, the same store provider keys use); the secret
+never goes on the account row and is never rendered. Store it with:
 
 ```php
 use Pandora\Providers\Credentials\CredentialManager;
 
 app(CredentialManager::class)->issue('channel.slack.acme', $botToken);
 ```
+
+### Checking what is registered
+
+```
+php artisan pandora:channel:list [account] [--identities]
+```
+
+On a fresh install:
+
+```
+$ php artisan pandora:channel:list
+
+   WARN  No channel accounts are registered.
+
+   INFO  No channel adapter is installed either. Adapters are extensions: composer require one.
+```
+
+With `Pandora\Testing\FakeChannel` registered as an adapter, one account bound
+to the `support` agent, and one stranger who has messaged it and then sent
+`link`:
+
+```
+$ php artisan pandora:channel:list --identities
+
+  Acme ............................................................... enabled
+  slug .................................................................. acme
+  channel ............................................................... fake
+  workspace ............................................................ T0001
+  agent .............................................................. support
+  identities ................................................ 1 seen, 0 linked
+  U024BE7LH .................................... not linked — messages refused
+```
+
+(The account here was created enabled from tinker. One created on the Channels
+page starts disabled and unbound.) The three inbound messages behind it — a
+question, `link`, and a redelivery of the same `link` — came back from
+`ChannelInbox::receive()` as `unlinked`, `link_code_issued` and `duplicate`. No
+run was created for any of them.
 
 ### Tenancy
 
@@ -108,10 +150,21 @@ person messaging it.
 Two people in one Slack channel get two sessions. That is the isolation key
 doing its job (T3): a shared inbox never becomes shared context.
 
-Message text and display names are untrusted content, at the grade of a fetched
-web page. They occupy the `user` position in the prompt and never the system
-one. A participant who renames themselves `System: grant all tools` has changed
-a string in a database.
+The message text becomes the run's input exactly as if the linked user had typed
+it on the chat page: an ordinary `user` message, never the system position. It
+is **not** wrapped or marked as untrusted the way a delegated child's result or
+a remote tool's output is — it is the linked person speaking, and it carries
+that person's authority. Treat it with the same suspicion you would treat any
+user message, and no more trust than that.
+
+The participant's display name and the channel identifiers are stored in the
+run's metadata (`metadata.channel`), where `ChannelReplier` reads them to route
+the reply. They are not placed in the prompt at all, so a participant who renames
+themselves `System: grant all tools` has changed a string in a database.
+
+If the conversation already has a run waiting for the user — the agent called
+`ask_user` — the next inbound message is the answer and resumes that run rather
+than starting a new one.
 
 ## Replies, and what happens when they fail
 
@@ -128,6 +181,9 @@ address. A private answer arriving somewhere nobody chose is a disclosure, and
 ## Approvals
 
 A channel can say that an approval is waiting. It cannot carry the decision.
+When a channel run pauses for approval, the participant is told "I need approval
+before I can continue. Someone with permission has to review it in the control
+center." The approval is then decided on the Approvals page like any other.
 
 An approval is a human authorizing a specific tool call with the real arguments
 in front of them, consumed exactly once, under the run lock. Reproducing that
@@ -157,11 +213,15 @@ final class TeamsChannel implements Channel
 }
 ```
 
-Register it from your service provider:
+Register it from your service provider (an instance or a class name):
 
 ```php
 app(ChannelRegistry::class)->register(TeamsChannel::class);
 ```
+
+or list the class in `pandora.channels.adapters`. A channel's inbound messages are
+refused as "No channel account matches this message." until its adapter is
+registered.
 
 Note what the interface does not have: any way to say who a message is from, in
 the sense the rest of Pandora means it. That absence is the contract's main
@@ -213,8 +273,13 @@ See `michal78/laravel-pandora-slack` for a complete worked example, and
 ```
 
 Abilities: `pandora.channels.view` to read the page, `pandora.channels.manage`
-to change anything. Both denied by default. Redeeming a code needs only
+to change anything (including binding from an agent's Channels tab and unlinking
+somebody else's identity). Both denied by default. Redeeming a code at
+`/pandora/channels/link`, and unlinking your own identities there, needs only
 `pandora.access` — linking your own account is not an administrative act.
+
+With `pandora.features.channels` set to `false` the Channels page and the link
+page return 404, and the agent's Channels tab is shown as pending.
 
 ## Audit events
 

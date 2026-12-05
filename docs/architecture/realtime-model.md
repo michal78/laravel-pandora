@@ -1,6 +1,9 @@
 # Realtime Model
 
-> Status: Phase 0 (discovery).
+> Status: written in Phase 0; revised 2026-12-05 against the shipped code. The server half
+> (events, channels, redaction, coalescing) is built. **The packaged control center does not
+> subscribe**: its layout loads no Echo client, and its pages poll the database. Sections 6 and 7
+> say what that means; ADR-0011's amendment records it.
 
 ## 1. Rule
 
@@ -20,13 +23,15 @@ connection and a deploy — none of which are exotic.
 |---|---|
 | `private-pandora.tenant.{tenantId}` | actor belongs to tenant **and** has `pandora.access` |
 | `private-pandora.user.{userId}` | actor id matches |
-| `private-pandora.conversation.{conversationId}` | actor is a participant, or has `pandora.access` for the conversation's tenant |
-| `private-pandora.run.{runId}` | actor may view the run (owner, or `pandora.runs.trace.view`) |
+| `private-pandora.conversation.{conversationId}` | `pandora.access`, same tenant, **and** the actor created the conversation or is a participant |
+| `private-pandora.run.{runId}` | `pandora.access`, same tenant, and the actor is the run's actor, may access its conversation, or has `pandora.runs.trace.view` |
 | `private-pandora.approvals.{userId}` | actor id matches **and** has `pandora.approvals.resolve` |
 | `private-pandora.system` | `pandora.settings.manage` |
 
 Every callback re-resolves the tenant server-side. A channel name is never trusted to imply
-authorization — the ID in the channel name is an input, not a claim.
+authorization — the ID in the channel name is an input, not a claim. The `pandora` prefix is
+`pandora.realtime.channel_prefix`; the channel routes and the events read it, but the packaged
+Livewire listeners hardcode `pandora.` (§7).
 
 ## 3. Event DTOs
 
@@ -45,20 +50,18 @@ Immutable, versioned, redacted. Payload shape:
 Versioning is explicit so a cached browser asset from a previous deploy degrades predictably rather
 than throwing.
 
-| Event | Channels | Payload (redacted) |
-|---|---|---|
-| `RunQueued` | run, conversation | run id, agent, trigger |
-| `RunStarted` | run, conversation | run id, provider, model |
-| `RunStatusChanged` | run, conversation, tenant | state, previous state |
-| `AssistantDeltaReceived` | conversation | message id, delta text, sequence |
-| `AssistantMessageCompleted` | conversation | message id |
-| `ToolCallRequested` | run, conversation | tool name, risk, **sanitized** arguments |
-| `ToolCallStarted` / `ToolCallProgressed` / `ToolCallCompleted` / `ToolCallFailed` | run, conversation | execution id, status, sanitized result / safe error |
-| `ApprovalRequested` | approvals.{user}, run, conversation | approval id, tool, risk, summary, sanitized args, expiry |
-| `ApprovalResolved` | approvals.{user}, run, conversation | decision, resolver, comment |
-| `PlanUpdated` | run, conversation | plan summary |
-| `RunCompleted` / `RunFailed` / `RunCancelled` | run, conversation, tenant | usage summary; safe error message only |
-| `WorkerHealthChanged` | system | component, status |
+Four events ship, all extending `PandoraBroadcastEvent`:
+
+| Event | Name | Channels | Payload (redacted) |
+|---|---|---|---|
+| `RunStatusChanged` | `pandora.run.status_changed` | run, conversation (if any), tenant (if any) | run id, state, previous state |
+| `AssistantDeltaReceived` | `pandora.assistant.delta` | conversation | message id, delta text, sequence |
+| `AssistantMessageCompleted` | `pandora.assistant.completed` | conversation | message id |
+| `MessageCreated` | `pandora.message.created` | conversation | message id and role — no content |
+
+The Phase 0 design also listed per-tool-call, approval, plan, completion and worker-health events.
+None was built: tool cards and approvals are seen by polling, and run completion is a
+`RunStatusChanged`. No event carries tool arguments or results at all.
 
 ## 4. Never broadcast
 
@@ -69,8 +72,8 @@ than throwing.
 - Memory contents outside the actor's scope.
 - Any field the redaction filter has not passed.
 
-Redaction happens when the DTO is constructed, not at serialisation. There is no code path that can
-broadcast an unredacted payload, and an architecture test asserts every broadcast DTO extends the
+Redaction happens in the base class's `final broadcastWith()`, so no event can serialise a payload
+that has not passed through it, and an architecture test asserts every broadcast DTO extends the
 redacting base class.
 
 ## 5. Delta coalescing
@@ -89,30 +92,34 @@ while message volume stays roughly two orders of magnitude below per-token.
 Each delta carries a monotonic `sequence`. A client detecting a gap does not attempt repair — it
 refetches the message from the database. Simple, and correct by construction.
 
-## 6. Reconnection
+## 6. What the packaged UI does
 
-1. Livewire component mounts and renders from the database. Always. This alone is a correct UI.
-2. It subscribes to the relevant channels.
-3. On `AssistantDeltaReceived`, it appends if the sequence is contiguous; otherwise it refetches.
-4. On reconnect after any disconnect, it refetches the conversation tail and the run state
-   unconditionally, then resumes appending.
-5. A run in a non-terminal state with no broadcast for longer than the stall threshold triggers a
-   poll — the safety net when Reverb is misconfigured or absent.
+1. A Livewire component mounts and renders from the database. Always. This alone is a correct UI.
+2. The chat, runs and run-detail pages then poll (`wire:poll`, every
+   `pandora.realtime.poll_interval_ms`, 2.5 s by default), re-reading the database each time. They
+   poll whether or not `pandora.realtime.enabled` is on.
+3. `Chat` and `RunDetail` also declare `#[On('echo-private:…')]` listeners that trigger the same
+   re-read, but the packaged layout loads no Echo client, so those listeners fire only in a host
+   that adds Echo to the page. A broadcast never carries state into a component: it only causes a
+   re-read, so a missed or out-of-order delta needs no repair.
 
-**Reverb is optional.** With `pandora.realtime.enabled = false`, the UI falls back to Livewire
-polling. Slower, fully correct, no broadcasting infrastructure required. This matters for the many
-applications that will try Pandora before setting up Reverb.
+**Reverb is optional, and on Pandora's own pages it changes nothing.** With
+`pandora.realtime.enabled = false` events are not broadcast at all; with it on, they reach whatever
+the host subscribes. The packaged pages are equally correct either way, at polling latency rather
+than the ~80 ms the coalescing in §5 is tuned for.
 
 ## 7. Livewire integration
 
-- Chat thread: `#[On('echo-private:pandora.conversation.{id},...')]` listeners.
-- Streaming text renders into a dedicated child component so a delta re-renders one small subtree,
-  not the whole thread.
-- Tool cards and approval cards are separate components subscribed to the run channel.
-- Alpine handles only local, non-authoritative concerns: scroll pinning, composer state, collapse
-  toggles, optimistic send. Nothing Alpine holds is ever a source of truth.
-- Markdown is rendered server-side and sanitized. Model output is untrusted content and is never
-  injected as raw HTML.
+- Listeners on `Chat` (conversation channel) and `RunDetail` (run channel) hardcode the `pandora.`
+  prefix and ignore `pandora.realtime.channel_prefix`. A host that wires Echo should leave the
+  prefix at its default.
+- A poll or broadcast re-renders the whole component, not a child subtree. What keeps that cheap is
+  bounded queries: the trace is paginated at 50 steps and the chat hydrates at most the newest 50
+  messages (`tests/Performance/LongTraceTest.php`, `LargeConversationTest.php`).
+- There is no Alpine in the package. A small inline script handles the theme and sidebar toggles,
+  with state in `localStorage` that is never a source of truth.
+- No Markdown is rendered. Message content is escaped plain text; model output is untrusted content
+  and is never injected as HTML.
 
 ## 8. Testing
 
@@ -120,5 +127,5 @@ applications that will try Pandora before setting up Reverb.
 - Channel authorization tests: a user from tenant A is refused every tenant-B channel.
 - Redaction tests: a run with a `critical` tool and a secret-bearing argument broadcasts nothing
   sensitive — asserted against the full serialised payload, not a field list.
-- Reconnection test: drop all broadcasts mid-run, reload the component, assert the rendered state
-  matches the state produced by an uninterrupted run. This is the test that keeps rule §1 honest.
+- Rule §1 is held by construction rather than by a reconnection test: no component reads state
+  from a broadcast payload, so there is nothing a dropped broadcast could leave wrong.

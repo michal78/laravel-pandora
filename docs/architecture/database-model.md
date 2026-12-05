@@ -1,6 +1,8 @@
 # Database Model
 
-> Status: Phase 0 (discovery). Phase 1 ships only the tables marked **P1**.
+> Status: Phase 0 (discovery). Phase 1 ships only the tables marked **P1**. Sections 2 (`pandora_settings`)
+> and 4 (retention) revised 2026-12-05 to describe what shipped; the migrations in `database/migrations/`
+> are authoritative where the column lists here differ.
 
 ## 1. Conventions
 
@@ -8,7 +10,7 @@
 |---|---|---|
 | Primary key | **ULID**, `char(26)`, string PK | Time-sortable (good index locality, unlike UUIDv4), URL-safe, case-insensitive, no DB-specific type. UUIDv7 is equally good but has no native column type across all four engines; ULID stores portably as `char(26)` everywhere. ADR-0004. |
 | Table prefix | `pandora_` | Avoids collisions in a host schema. Configurable. |
-| Tenancy | nullable `tenant_id` (`string`, indexed) on every data-bearing table | Null = single-tenant. Global scope. Never a foreign key — the host owns the tenant table. |
+| Tenancy | nullable `tenant_id` (`string`, indexed) on every data-bearing table except the deployment-wide `models` and `provider_health` | Null = single-tenant. Global scope. Never a foreign key — the host owns the tenant table. |
 | Timestamps | `timestamps()` everywhere; `softDeletes()` only where restore is meaningful | |
 | JSON | `->json()` column type | Supported by all four engines. Portable queries use `whereJsonContains` sparingly; anything filtered often is promoted to a real column. |
 | Enums | `string` columns + PHP backed enums | Native DB enums are painful to migrate and differ per engine. |
@@ -246,8 +248,9 @@ Index `(tenant_id, created_at)` · `(tenant_id, action, created_at)` · `(correl
 
 **`pandora_settings`** — P1
 `id` · `tenant_id?` · `key` · `value` json · `updated_by_type?` · `updated_by_id?` · timestamps
-Unique `(tenant_id, key)`. **Runtime settings only.** Deployment configuration stays in
-`config/pandora.php` — see ADR-0010.
+Unique `(tenant_id, key)`. **Migrated and unused**: nothing in `src/` reads or writes it. Runtime
+state lives on the row it describes (an agent's `enabled` flag and limits, an automation's budget),
+and budgets and approval expiry are configuration — see ADR-0018, which supersedes ADR-0010.
 
 ## 3. Phase 1 subset
 
@@ -259,13 +262,10 @@ than replace.
 
 ## 4. Retention
 
-| Table | Default | Configurable |
-|---|---|---|
-| `run_steps` | 90 days | yes |
-| `runs` | 365 days | yes |
-| `messages` | with conversation | yes |
-| `usage_records` | 730 days | yes |
-| `audit_logs` | 730 days, never auto-pruned below the configured legal minimum | yes |
-| `webhook_deliveries` | 30 days | yes |
-
-`pandora:prune` enforces these in chunks, respecting foreign keys, on `pandora-maintenance`.
+**Not built.** The Phase 0 design specified per-table retention defaults and a `pandora:prune`
+command; neither exists, and the `pandora.retention.*` configuration keys that described them were
+removed on 2026-12-05 because nothing read them. Run steps, audit logs and usage records are
+append-only (ADR-0002) and are kept until deleted. `pandora:flush` is the only deletion path: it
+deletes whole tables, or one tenant's rows with `--tenant` (skipping the deployment-wide `models` and
+`provider_health` tables), as a query rather than through the models. `pandora:memory:sweep` expires
+memory items on demand.

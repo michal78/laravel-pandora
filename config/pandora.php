@@ -23,10 +23,12 @@ use Pandora\Tools\Policies\RiskBasedToolPolicy;
 | This file holds DEPLOYMENT configuration -- values that belong in version
 | control and should change only through a code review and a deploy.
 |
-| Runtime settings an operator may need to change without a deploy (enabling
-| an agent, adjusting a budget) live in the `pandora_settings` table and are
-| edited in the control center. See docs/adr/0010-config-vs-database-settings.md
-| for where the line is drawn and why.
+| Budgets, approval expiry and every other value below are read from this
+| file only. What an operator changes without a deploy lives on database
+| rows edited in the control center -- an agent's enabled flag and limits, an
+| automation's schedule and budget -- not in a settings table. The
+| `pandora_settings` table is migrated but nothing reads it. See
+| docs/adr/0018-configuration-and-runtime-state-as-shipped.md.
 |
 */
 
@@ -37,9 +39,12 @@ return [
     | Routes and UI
     |--------------------------------------------------------------------------
     |
-    | Pandora installs in two modes. Headless (the default) registers no routes,
-    | views or Livewire components -- you use agents, tools and jobs from your
-    | own code. Enabling `ui` adds the control center.
+    | Both switches default to ON: a fresh install serves the control center
+    | under `prefix`, behind `middleware`. To run headless -- agents, tools and
+    | jobs from your own code, no control center -- set `ui.enabled` false.
+    | Setting `routes.enabled` false also withdraws the automation webhook
+    | route. The MCP server route has its own switch (`mcp.server.enabled`,
+    | off by default) and is not affected by either.
     |
     */
 
@@ -54,12 +59,6 @@ return [
         'enabled' => env('PANDORA_UI_ENABLED', true),
         'brand' => env('PANDORA_UI_BRAND', 'Pandora'),
         'theme' => env('PANDORA_UI_THEME', 'system'), // light | dark | system
-    ],
-
-    'api' => [
-        'enabled' => env('PANDORA_API_ENABLED', false),
-        'prefix' => env('PANDORA_API_PREFIX', 'api/pandora/v1'),
-        'middleware' => ['api'],
     ],
 
     /*
@@ -373,7 +372,8 @@ return [
     |--------------------------------------------------------------------------
     |
     | `definitions` lists AgentDefinition classes. Class definitions are
-    | authoritative: they sync into the database on boot and win over
+    | authoritative: they sync into the database lazily, the first time an
+    | agent is looked up in a tenant (booting issues no query), and win over
     | database-only edits to the same fields.
     |
     | The installer deliberately creates no default agent.
@@ -384,11 +384,6 @@ return [
 
         'definitions' => [
             // App\Agents\SupportAgent::class,
-        ],
-
-        'discovery' => [
-            'enabled' => env('PANDORA_AGENT_DISCOVERY', false),
-            'path' => app_path('Agents'),
         ],
 
         'defaults' => [
@@ -426,14 +421,6 @@ return [
          * not read to an operator as an outage.
          */
         'max_depth' => env('PANDORA_MAX_DELEGATION_DEPTH', 2),
-
-        /*
-         * How long a parent will wait for a child before giving up on it. The
-         * parent holds no job while it waits, so this is a ceiling on a stuck
-         * tree rather than on a worker. Null falls back to the parent's own
-         * remaining wall clock, which is the tighter bound in most cases.
-         */
-        'child_timeout_seconds' => env('PANDORA_DELEGATION_TIMEOUT', null),
 
         /*
          * The largest child result, in characters, that will be handed back to
@@ -752,8 +739,13 @@ return [
         |
         | `exposed_tools` is an allowlist and an empty one means nothing is
         | served. It decides what EXISTS; it does not decide who may call it.
-        | Every call is separately authorized against the actor behind the
-        | token, because skipping that makes the token a superuser.
+        | Every `tools/call` is separately decided by the ToolGatekeeper for
+        | the actor behind the token -- tenant restriction, your ToolPolicy,
+        | the risk-approval floor and the tool's own authorize() -- because
+        | skipping that makes the token a superuser. Nobody can approve over
+        | MCP, so a call that would need approval (by default any `high` or
+        | `critical` tool) is refused unless your ToolPolicy allows it
+        | without approval.
         |
         | `middleware` MUST authenticate. Pandora ships no authentication and
         | the bare `api` group in a stock Laravel application authenticates
@@ -945,6 +937,11 @@ return [
     | is exhausted the remaining providers are dropped and the omission is
     | recorded on the run trace rather than silently swallowed.
     |
+    | The system-instructions section (the framework preamble plus the agent's
+    | instructions) is required: its tokens are reserved before any optional
+    | section wherever it sits in this list, and a run whose budget cannot
+    | hold it fails with InvalidConfiguration before any model call.
+    |
     */
 
     'context' => [
@@ -995,10 +992,10 @@ return [
         ],
 
         /*
-        | A summary is regenerated once this many messages have been added
-        | since the last one -- not per request. Per-request summarisation
-        | costs a model call every turn and makes the same conversation
-        | produce different context twice.
+        | Read by `Pandora\Context\Summariser`: a summary is due once this many
+        | messages have been added since the last one, not per request. Nothing
+        | in the run path calls the Summariser yet, so no summary is produced
+        | automatically and this value currently changes nothing a run does.
         */
         'summarisation' => [
             'threshold' => 20,
@@ -1072,15 +1069,17 @@ return [
     | `php artisan queue:work` runs everything. Split them when you want
     | interactive work to overtake batch work.
     |
+    | `agents` carries the run jobs (start, continue, resume after approval or
+    | a user reply), `tools` the tool executions, `automation` the automation
+    | dispatches, and `maintenance` the provider health probe.
+    |
     */
 
     'queues' => [
         'connection' => env('PANDORA_QUEUE_CONNECTION'), // null = application default
-        'interactive' => env('PANDORA_QUEUE_INTERACTIVE', null),
         'agents' => env('PANDORA_QUEUE_AGENTS', null),
         'tools' => env('PANDORA_QUEUE_TOOLS', null),
         'automation' => env('PANDORA_QUEUE_AUTOMATION', null),
-        'memory' => env('PANDORA_QUEUE_MEMORY', null),
         'maintenance' => env('PANDORA_QUEUE_MAINTENANCE', null),
     ],
 
@@ -1090,8 +1089,10 @@ return [
     |--------------------------------------------------------------------------
     |
     | Reverb is optional. The database is authoritative and broadcasts are only
-    | notifications, so disabling this leaves the UI correct -- it simply polls
-    | instead. See docs/architecture/realtime-model.md.
+    | notifications. The packaged control center polls the database whether
+    | or not this is on, so disabling it changes nothing on Pandora's own
+    | pages; it stops events reaching a host that subscribes to them itself.
+    | See docs/architecture/realtime-model.md.
     |
     */
 
@@ -1107,8 +1108,10 @@ return [
             'flush_chars' => 256,
         ],
 
-        // How long the UI waits without a broadcast before polling as a
-        // safety net (also the polling interval when realtime is disabled).
+        // How often the chat, runs and run-detail pages poll the database.
+        // They poll unconditionally, whether or not realtime is enabled: the
+        // packaged layout loads no Echo client, so a broadcast reaches the
+        // page only if the host application wires Echo into it itself.
         'poll_interval_ms' => 2500,
     ],
 
@@ -1119,12 +1122,14 @@ return [
     */
 
     'runs' => [
-        // Lock TTL must exceed the per-iteration timeout so a lock can never
-        // expire while a worker is still legitimately holding it.
+        // The run lock's TTL. Pandora sets no job timeout of its own, so the
+        // bound on one iteration is your queue worker's `--timeout` (and the
+        // connection's `retry_after`). Keep this above both, so a lock can
+        // never expire while a worker is still legitimately holding it.
         'lock_ttl_seconds' => 900,
-        'iteration_timeout_seconds' => 300,
-        'stalled_after_seconds' => 1800,
-        'tries' => 3,
+
+        // Seconds between queue retries of the run and tool jobs. The number
+        // of attempts is the worker's `--tries`; Pandora does not set one.
         'backoff' => [5, 15, 60],
     ],
 
@@ -1133,8 +1138,8 @@ return [
     | Security
     |--------------------------------------------------------------------------
     |
-    | Keys whose values are redacted from logs, run traces, broadcasts and API
-    | responses. Matching is case-insensitive substring against the key name.
+    | Keys whose values are redacted from logs, run traces, audit entries and
+    | broadcasts. Matching is case-insensitive substring against the key name.
     |
     */
 
@@ -1145,36 +1150,9 @@ return [
             'session', 'cookie', 'signature', 'passphrase', 'pin', 'cvv',
         ],
         'redaction_placeholder' => '[redacted]',
-
-        // Show internal exception messages to authorized administrators.
-        // Never enable in production without understanding what it exposes.
-        'expose_internal_errors' => env('PANDORA_EXPOSE_INTERNAL_ERRORS', false),
     ],
 
-    /*
-    |--------------------------------------------------------------------------
-    | Retention
-    |--------------------------------------------------------------------------
-    |
-    | Days to keep each record type. `null` disables pruning for that type.
-    | Audit logs are deliberately long-lived and never pruned below this floor.
-    |
-    */
-
-    'retention' => [
-        'run_steps' => 90,
-        'runs' => 365,
-        'usage_records' => 730,
-        'audit_logs' => 730,
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
-    | Logging
-    |--------------------------------------------------------------------------
-    */
-
-    'logging' => [
-        'channel' => env('PANDORA_LOG_CHANNEL'), // null = application default
-    ],
+    // There is no retention pruner. Run steps, audit logs and usage records
+    // are append-only and are kept until you delete them; `pandora:flush` is
+    // the only deletion path Pandora ships. See ADR-0002's amendment.
 ];

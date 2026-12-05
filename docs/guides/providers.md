@@ -51,10 +51,38 @@ Check it end to end without writing any code:
 php artisan pandora:provider:test groq --model=llama-3.3-70b-versatile
 ```
 
-That command is the only thing in Pandora that makes a real, billable call. It
-prints the answer, the token counts, the round-trip time — and on a failure,
-the *classification*, because "rate limited" and "you have no credit left" look
-identical from the outside and need completely different responses from you.
+That command is the only thing in Pandora that makes a real, billable call
+outside a run. It prints the answer, the token counts, the round-trip time —
+and on a failure, the *classification*, because "rate limited" and "you have no
+credit left" look identical from the outside and need completely different
+responses from you. (Output for a real vendor is not reproduced here: it needs a
+live key. Until the `groq` entry above is in your config, the command answers
+`No provider connection named [groq] is configured.` and exits `1`.)
+
+The connection argument is optional and defaults to `providers.default`. Other
+options: `--model=`, `--prompt=` (default "Reply with the single word:
+ready."), `--stream` to exercise the streaming path, and `--health` to probe
+reachability and send no prompt. Against the built-in `fake` provider, which
+needs no key:
+
+```
+$ php artisan pandora:provider:test
+  Connection ............................................................ fake
+  Credential ................................................... none resolved
+  Health ...................................................... healthy (0 ms)
+  Model ........................................................... fake-model
+
+You said: Reply with the single word: ready.
+
+  Finish reason ......................................................... stop
+  Tokens ...................................................... 10 in / 11 out
+  Round trip ............................................................ 0 ms
+
+   INFO  Provider [fake] answered.
+```
+
+The health line is recorded, exactly as a scheduled probe would record it (see
+[Health](#health)).
 
 ### Through the Laravel AI SDK
 
@@ -111,7 +139,12 @@ Limits worth knowing:
 - **Health is reported as unknown.** The SDK has no reachability probe and a
   paid completion is not an acceptable one, so the Health page cannot show a
   latency for these connections. Failures during real calls are still
-  classified, retried and failed over as usual.
+  classified, retried and failed over as usual. **Known defect:** the health
+  monitor records any probe result other than `healthy` as a failure, so if you
+  schedule `ProbeProviderHealth`, a `laravel-ai` connection is marked degraded
+  after `providers.health.failure_threshold` probes and the router then skips
+  it. Until that is fixed, either do not schedule the probe, or schedule it per
+  connection (`new ProbeProviderHealth('openai')`) for the native ones only.
 - **Capabilities are claimed conservatively** — streaming and tools only. Vision
   and structured output vary by SDK driver, so the router is not told they are
   available.
@@ -182,6 +215,8 @@ costs.
 
 ```bash
 php artisan pandora:model:sync
+php artisan pandora:model:sync --provider=openai   # one connection only
+php artisan pandora:model:sync --config-only       # seed from config, contact nobody
 ```
 
 Two sources feed it, and neither overwrites the other:
@@ -210,6 +245,31 @@ Two sources feed it, and neither overwrites the other:
 ],
 ```
 
+With that entry in place, `--config-only` seeds it without a network call. The
+warning is real: the example's `pricing_date` is more than 90 days before the
+day this was run.
+
+```
+$ php artisan pandora:model:sync --config-only
+
+   INFO  Seeded 1 model(s) from configuration.
+
+
++-----------------------------+---------+-------+----------+-----------+------------+
+| Model                       | Context | Tools | Input /M | Output /M | Priced     |
++-----------------------------+---------+-------+----------+-----------+------------+
+| anthropic/claude-sonnet-4-5 | 200,000 | yes   | 3        | 15        | 2026-08-05 |
++-----------------------------+---------+-------+----------+-----------+------------+
+
+   WARN  1 model(s) have pricing older than 90 days: anthropic/claude-sonnet-4-5.
+```
+
+Without `--config-only` the command then asks each configured connection for
+its model list; a connection with no models endpoint is reported as such
+(`fake .... no models endpoint`), and one that cannot be reached is reported and
+skipped without stopping the others. That half needs live keys and is not shown
+here.
+
 A priced entry **must** state `pricing_source` and `pricing_date`. Pandora
 refuses an unattributed price rather than storing one, because six months later
 nobody can tell whether it was ever right. Past
@@ -235,12 +295,16 @@ agent's fallback chain:
 $agent->update([
     'default_provider' => 'anthropic',
     'default_model' => 'claude-sonnet-4-5',
-    'fallback_models' => ['claude-haiku-4-5', 'openai/gpt-4o-mini'],
+    'fallback_models' => ['claude-haiku-4-5', 'openai/gpt-4o-mini', 'ollama:llama3.2'],
 ]);
 ```
 
-A bare name stays on the agent's own provider; `provider/model` names one
-explicitly.
+A bare name stays on the agent's own provider. `provider/model` names one
+explicitly, and so does `provider:model` — but only when the part before the
+colon is a configured connection key, because a colon is also legal inside a
+model name. A bare `llama3:8b` is the Ollama tag `llama3:8b` on the agent's own
+provider; `ollama:llama3:8b` is that tag on the `ollama` connection. A fallback
+that names an unconfigured provider is skipped, and the skip is recorded.
 
 Failover distinguishes failures another model could survive from ones it could
 not:
@@ -273,22 +337,31 @@ out of it. A tenant with no entry is unrestricted.
 
 ## Health
 
-`ProbeProviderHealth` runs on the maintenance queue and records reachability
-and latency. Schedule it:
+`Pandora\Jobs\ProbeProviderHealth` asks each configured connection whether it
+is there and records reachability and latency. Pandora does **not** schedule it;
+until you do, nothing records provider health except
+`pandora:provider:test`. It goes to the `pandora.queues.maintenance` queue:
 
 ```php
 Schedule::job(new ProbeProviderHealth)->everyFiveMinutes();
 ```
 
-Degradation takes a run of failures (`providers.health.failure_threshold`, 3 by
-default) and recovery takes a single success. A provider that flapped in and
+Health is recorded only by probes. A provider error during a real run is
+classified, retried and failed over (above), but it does not move the health
+record.
+
+Degradation takes a run of failed probes (`providers.health.failure_threshold`,
+3 by default) and recovery takes a single successful one. A provider that flapped in and
 out of the fallback chain on every transient timeout would be worse than no
 health tracking at all, because runs would scatter across models for reasons
 nobody could explain afterwards.
 
 The router skips degraded providers. A provider nobody has probed yet counts as
 usable — refusing to use it would make health tracking an outage of its own on
-a fresh installation.
+a fresh installation. With `providers.health.enabled` off
+(`PANDORA_PROVIDER_HEALTH=false`), probes record nothing and every provider
+counts as usable. (See the `laravel-ai` caveat above before scheduling the
+probe for every connection.)
 
 ## Usage and budgets
 
@@ -369,15 +442,67 @@ not the boundary: every page authorizes on mount as well.
 ## Clearing it out
 
 ```bash
-php artisan pandora:flush              # conversations, runs, traces, usage
+php artisan pandora:flush              # what agents did: conversations, runs, traces, usage
 php artisan pandora:flush --audit      # ...and the audit log
-php artisan pandora:flush --all        # ...and agents, credentials, catalog
+php artisan pandora:flush --all        # ...and the audit log and the configuration below
 php artisan pandora:flush --tenant=acme
 ```
 
-The default deletes what an agent *did*, not what the deployment *is*: agents,
-credentials, the model catalog and settings survive, because losing those turns
-"clear the chats" into "set the whole thing up again".
+The default deletes what an agent *did*, not what the deployment *is*:
+sessions, conversations and their participants, messages, runs and run steps,
+tool executions, approvals, usage records, automation occurrences, webhook
+deliveries and observations. Agents, automations, credentials, the model
+catalog and settings survive, because losing those turns "clear the chats" into
+"set the whole thing up again".
+
+`--all` adds the audit log, agents, automations, credentials, the model
+catalog, provider health and settings. It is **not** a clean slate: memory,
+embeddings, skills, workspaces, MCP servers and their approvals, and channel
+accounts are never deleted by this command, and it says so:
+
+```
+$ php artisan pandora:flush --all --force
+
+   WARN  This deletes Pandora activity, the audit log, agents, automations, credentials, models, provider health and settings for every tenant. It does NOT delete memory, embeddings, skills, workspaces, MCP servers and approvals, or channel accounts.
+
+  pandora_run_steps .................................................... empty
+  ...
+  pandora_audit_logs ................................................... empty
+  pandora_provider_health ........................................... 1 row(s)
+  pandora_models .................................................... 1 row(s)
+  pandora_provider_credentials ......................................... empty
+  pandora_settings ..................................................... empty
+  pandora_automations ............................................... 2 row(s)
+  pandora_agents .................................................... 1 row(s)
+
+   INFO  Deleted 5 row(s).
+
+  Kept  memory, embeddings, skills, workspaces, MCP servers and approvals, or channel accounts
+```
+
+Agents defined as classes come back on their own: definitions sync into the
+database the next time an agent is looked up.
+
+`--tenant=` deletes only rows carrying that tenant's id. The model catalog and
+provider health have no tenant column — they are deployment-wide — so under
+`--tenant` they are skipped and reported as kept, even with `--all`:
+
+```
+$ php artisan pandora:flush --all --tenant=acme --force
+
+   WARN  This deletes Pandora activity, the audit log, agents, automations, credentials, models, provider health and settings for tenant [acme]. It does NOT delete memory, embeddings, skills, workspaces, MCP servers and approvals, or channel accounts.
+
+   WARN  Deployment-wide tables (the model catalog, provider health) are kept under --tenant.
+
+  ...
+  pandora_provider_health ............................ kept: not tenant-scoped
+  pandora_models ..................................... kept: not tenant-scoped
+  ...
+```
+
+The command asks for confirmation only when the application environment is
+`production` (Laravel's `ConfirmableTrait`); `--force` skips the question there.
+Elsewhere it deletes without asking.
 
 ## Related
 
