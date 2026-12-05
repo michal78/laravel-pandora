@@ -54,13 +54,12 @@ Three things about the row are checked:
 - **The namespace may not contain the separator** (`-` by default) and must be
   lowercase letters, digits and underscores, starting with a letter. This is
   checked when discovery qualifies the first tool name, not when the row is
-  created, so a bad namespace surfaces as a failed discovery (the message
-  currently lists "dash" as allowed; it is not):
+  created, so a bad namespace surfaces as a failed discovery:
 
   ```
   $ php artisan pandora:mcp:discover billing
 
-     ERROR  billing: [bill-ing] is not a usable MCP namespace. Use lowercase letters, digits, underscore and dash, starting with a letter.
+     ERROR  billing: [bill-ing] is not a usable MCP namespace. Use lowercase letters, digits, underscore and dash, starting with a letter, and never the namespace separator [-].
   ```
 
 - **Two global servers (no tenant) may not share a namespace or a slug.** The
@@ -135,10 +134,11 @@ earlier, or for granting a second agent exactly what the first was granted.
 
 An approved tool needs nothing in the agent's tool allowlist — approval **is**
 the grant. Requiring both would be two places to drift, and drift fails open in
-one of them. Note the consequence: the gatekeeper's agent layer returns "allowed"
-for an approved remote tool without consulting the agent's `denyTools()` list or
-a delegated child's ability intersection. Revoking the approval is how you take
-one away.
+one of them. The approval replaces the allowlist check and nothing else: an agent
+that denies `group:mcp` or the namespaced name loses the tool even while it is
+approved, and a delegated child reaches a remote tool only when its parent's
+agent and its own both hold a live approval for it. Revoking the approval, or
+denying the tool, is how you take one away.
 
 A remote tool is always `medium` risk — a server cannot declare itself harmless —
 and every other gatekeeper layer (validation, deployment policy, tenant

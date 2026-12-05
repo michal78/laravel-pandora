@@ -49,8 +49,7 @@ sensitive.
 | `pandora.settings.manage` | denied | Subscribing to the `pandora.system` broadcast channel. No page uses it. |
 | `pandora.tools.manage` | denied | Nothing. It is defined, and no code in `src/` checks it. |
 
-`pandora:install` says "any authenticated user may access and chat" and leaves
-out `usage.view`. The table above is what the code does.
+`pandora:install` lists the same three default grants.
 
 ## Pages
 

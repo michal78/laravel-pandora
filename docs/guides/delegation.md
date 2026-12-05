@@ -82,9 +82,10 @@ as `withheld_tools` on the trace step and the `delegation.started` audit entry,
 on allowed delegations too. That answers "why could the delegate not do X?"
 without re-deriving it from two allowlists weeks later.
 
-The gatekeeper enforces the intersection at layer 2 for registry tools. It does
-not apply it to remote MCP tools: an MCP tool approved for the child agent is
-callable by the child whatever the parent held. See [MCP](mcp.md).
+The gatekeeper enforces the intersection at layer 2, for registry and remote MCP
+tools alike. The intersection carries the remote tools that both the parent's
+agent and the child's hold a live approval for, so an MCP tool approved only for
+the child agent is refused to a delegated child. See [MCP](mcp.md).
 
 ## Who the child acts for
 
@@ -99,11 +100,12 @@ notes, and the parent sees only the result. A conversation-less run rebuilds
 its own tool loop from its tool executions (`RunToolLoopProvider`; see
 [context](context.md)).
 
-A child run does not inherit the parent's `autonomy_level`. It is created as an
-interactive run. Under an `act_with_approval` parent, the delegation itself
-pauses for approval because the tool is medium risk. Once approved, the child's
-own medium-risk tools run without further approval. High and critical tools
-still pause under the approval floor.
+A child run inherits the parent's `autonomy_level`, narrowed by the child
+agent's own when that is stricter, and it is written when the child is created,
+before any job runs. Under an `act_with_approval` parent the child pauses for
+approval on every mutating tool, and under `observe_only` or `suggest` it is
+refused them. The child of an interactive parent is interactive. High and
+critical tools pause under the approval floor in every case.
 
 ## Limits on the tree
 

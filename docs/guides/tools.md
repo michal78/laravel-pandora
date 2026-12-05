@@ -139,9 +139,9 @@ whatever the policy said. Otherwise a tool whose risk is in
 `approvals.required_for` pauses unless the policy returned
 `allowWithoutApproval()`.
 
-For a remote MCP tool, the per-agent approval *is* the layer 2 grant: the
-gatekeeper does not consult the agent's allowlist, denylist or a delegated
-intersection for it. See [MCP](mcp.md).
+For a remote MCP tool, the per-agent approval *is* the allowlist entry, and
+replaces that check only: the agent's denylist and a delegated run's
+intersection apply to it as they do to a core tool. See [MCP](mcp.md).
 
 Layer 5 is the one you write, and it is the one that matters: **an agent
 cannot do something the person it acts for could not do themselves.** Write

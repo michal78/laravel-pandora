@@ -123,14 +123,13 @@ So:
 - **Strict:** with no tenant resolved, only global automations are visible, and
   a tenant's webhook answers 404.
 - **Non-strict:** with no tenant resolved, the scope is off. The automation is
-  found by its id, and the signature authenticates the sender. But the webhook
-  path does not enter the automation's tenant before it creates the run. The
-  run, its session and everything recorded under it are stamped with the
-  request's tenant, which is none. A tenant's automation then produces global
-  rows. (Scheduled and event-triggered occurrences are dispatched inside the
-  automation's tenant and are not affected.)
+  found by its id, and the signature authenticates the sender. Verification,
+  the replay check and the dispatch then run inside the automation's own tenant
+  (`TenantManager::with()`), so the run, its session and everything recorded
+  under it belong to that tenant, as scheduled and event-triggered occurrences
+  always did.
 
-In either mode, resolve the tenant from the request. Either your resolver works
+Under strict tenancy, resolve the tenant from the request. Either your resolver works
 it out, or you add middleware that does it in `automation.webhooks.middleware`,
 which is empty by default.
 
