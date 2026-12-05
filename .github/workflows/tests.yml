@@ -64,7 +64,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: >-
           php bin/ci/assert-junit.php check build/junit.xml
-          --leg="sqlite-php${{ matrix.php }}" --expect-skipped=99
+          --leg="sqlite-php${{ matrix.php }}" --expect-skipped=101
           --require-ran=tests/Database/MatrixLegTest.php
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
@@ -88,7 +88,7 @@ jobs:
             port: 3306
             conn: mysql
             requires: server-db
-            skipped: 85
+            skipped: 87
             # TCP, not the socket: the image's init server listens on the
             # socket only, so a socket ping reports ready before it is.
             health: 'mysqladmin ping -h 127.0.0.1 -uroot -ppassword --silent'
@@ -97,7 +97,7 @@ jobs:
             port: 3306
             conn: mariadb
             requires: server-db
-            skipped: 85
+            skipped: 87
             # Ships with the image; waits for InnoDB, not just the port.
             health: 'healthcheck.sh --connect --innodb_initialized'
           - name: postgresql
@@ -105,7 +105,7 @@ jobs:
             port: 5432
             conn: pgsql
             requires: server-db
-            skipped: 85
+            skipped: 87
             # TCP for the same reason as MySQL: initdb's server is socket-only.
             health: 'pg_isready -h 127.0.0.1 -U postgres -d pandora'
           # The pgvector leg. Optional at runtime, mandatory here: Phase 4
@@ -119,7 +119,7 @@ jobs:
             port: 5432
             conn: pgsql
             requires: server-db,pgvector
-            skipped: 77
+            skipped: 78
             pgvector: true
             health: 'pg_isready -h 127.0.0.1 -U postgres -d pandora'
     services:
@@ -179,6 +179,7 @@ jobs:
           --require-ran=tests/Queue/ConcurrentHarnessTest.php
           --require-ran=tests/Performance/ConcurrentRunsTest.php
           ${{ matrix.db.pgvector && '--require-ran=tests/Memory/PgvectorTest.php' || '' }}
+          ${{ matrix.db.pgvector && '--require-ran=tests/Database/PgvectorIndexNameTest.php' || '' }}
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
@@ -304,7 +305,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: >-
           php bin/ci/assert-junit.php check build/junit.xml
-          --leg=object-storage --expect-skipped=22
+          --leg=object-storage --expect-skipped=23
           --require-ran=tests/Workspaces/StorageContractTest.php
           --require-ran=tests/Workspaces/KeyNormalisationTest.php
           --require-ran=tests/Workspaces/TenantPrefixTest.php
@@ -312,6 +313,7 @@ jobs:
           --require-ran=tests/Workspaces/MimeTest.php
           --require-ran=tests/Workspaces/QuotaTest.php
           --require-ran=tests/Context/ObjectContextFileTest.php
+          --require-ran=tests/Workspaces/ObjectPrefixTest.php
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:

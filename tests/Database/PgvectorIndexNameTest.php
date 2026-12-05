@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
+use Pandora\Tests\Support\CiRequirements;
 
 /**
  * The pgvector index follows `table_prefix`.
@@ -46,18 +47,22 @@ it('stays within PostgreSQL\'s identifier limit for a long prefix', function ():
 });
 
 it('leaves a default-prefix install\'s vector index exactly where it was', function (): void {
-    if (DB::connection()->getDriverName() !== 'pgsql') {
-        test()->markTestSkipped('pgvector requires PostgreSQL; the CI matrix runs this leg.');
-    }
+    CiRequirements::current()->skipUnless(
+        'pgvector',
+        DB::connection()->getDriverName() === 'pgsql',
+        'pgvector requires PostgreSQL; the CI matrix runs this leg.',
+    );
 
     $found = DB::selectOne(
         'select 1 as found from pg_indexes where schemaname = current_schema() and tablename = ? and indexname = ?',
         ['pandora_embeddings', 'pandora_embeddings_vec_idx'],
     );
 
-    if ($found === null) {
-        test()->markTestSkipped('The vector extension is not installed on this PostgreSQL server.');
-    }
+    CiRequirements::current()->skipUnless(
+        'pgvector',
+        $found !== null,
+        'The vector extension is not installed on this PostgreSQL server.',
+    );
 
     prefixIndexMigration()->up();
 
