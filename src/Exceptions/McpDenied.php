@@ -39,11 +39,16 @@ final class McpDenied extends PandoraException
         );
     }
 
-    public static function invalidNamespace(string $namespace): self
+    /**
+     * The separator is named because it is configurable and, by default, the
+     * dash -- which the pattern otherwise allows. Telling an operator "dash is
+     * fine" about a namespace refused for containing one sends them round.
+     */
+    public static function invalidNamespace(string $namespace, string $separator = '-'): self
     {
         return new self(
             "[{$namespace}] is not a usable MCP namespace. Use lowercase letters, digits, "
-                .'underscore and dash, starting with a letter.',
+                ."underscore and dash, starting with a letter, and never the namespace separator [{$separator}].",
             'invalid_namespace',
         );
     }
