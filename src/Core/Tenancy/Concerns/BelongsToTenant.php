@@ -6,6 +6,7 @@ namespace Pandora\Core\Tenancy\Concerns;
 
 use Illuminate\Database\Eloquent\Builder;
 use Pandora\Core\Tenancy\TenantManager;
+use Pandora\Exceptions\MissingTenantContext;
 
 /**
  * Scopes a model to the current tenant and stamps `tenant_id` on create.
@@ -20,16 +21,27 @@ trait BelongsToTenant
     public static function bootBelongsToTenant(): void
     {
         static::addGlobalScope('pandora_tenant', function (Builder $query): void {
-            $tenantId = app(TenantManager::class)->currentId();
+            $tenants = app(TenantManager::class);
+            $tenantId = $tenants->currentId();
+            $column = $query->getModel()->getTable().'.tenant_id';
 
             if ($tenantId !== null) {
-                $query->where($query->getModel()->getTable().'.tenant_id', $tenantId);
+                $query->where($column, $tenantId);
+            } elseif ($tenants->strict()) {
+                // Fail closed: with no tenant, see only global rows, never
+                // every tenant's. Cross-tenant paths use acrossAllTenants().
+                $query->whereNull($column);
             }
         });
 
         static::creating(function (self $model): void {
             if ($model->tenant_id === null) {
-                $model->tenant_id = app(TenantManager::class)->currentId();
+                $tenants = app(TenantManager::class);
+                $model->tenant_id = $tenants->currentId();
+
+                if ($model->tenant_id === null && $tenants->strict() && ! $tenants->writingGlobally()) {
+                    throw MissingTenantContext::forModel($model::class);
+                }
             }
         });
     }

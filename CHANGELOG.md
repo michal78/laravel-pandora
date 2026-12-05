@@ -10,6 +10,38 @@ All notable changes to this project are documented here. The format follows
 > merging to `master` — there is no other button.
 
 
+## v0.2.2 — 2026-12-05
+
+Opt-in strict tenancy, so a missing tenant fails closed, and a public `AuditTrail` contract for
+hosts to write to and read Pandora's audit log. Both are additive; nothing changes unless you use
+them.
+
+### Added
+
+- **Strict tenancy (`pandora.tenancy.strict`, env `PANDORA_TENANCY_STRICT`, default off).** With it
+  on, a missing tenant fails closed: tenant scopes match only global (null-tenant) rows instead of
+  every tenant's, and creating a tenant-owned row without a tenant throws the new
+  `MissingTenantContext` exception. Intentional global writes go through the new
+  `TenantManager::global()`; deliberate cross-tenant reads keep using `acrossAllTenants()`.
+  `pandora:status` reports `enabled (strict)`. Multi-tenant hosts should turn it on.
+- **`Pandora\Contracts\AuditTrail`** (bound to `Pandora\Audit\EloquentAuditTrail`): the public
+  way for a host to write to and read Pandora's audit log. `record()` stamps tenant, actor,
+  correlation id and request and redacts metadata like Pandora's own entries; `paginate()` filters by
+  action prefix, actor, target, run, severity and time range, is scoped to the current tenant, and
+  requires the current user actor to hold `pandora.audit.view`. Entries are returned as immutable
+  `AuditEntry` DTOs in an `AuditPage`.
+
+### Changed
+
+- `pandora.audit.view` now gates something (`AuditTrail::paginate()`), so `tools.manage` is the only
+  configured ability that gates nothing. `ControlCenterGatingTest`, the security model, the support
+  statement and the roadmap say so.
+
+**Upgrading:** `composer update michal78/laravel-pandora`. No migrations. To use strict tenancy,
+add `'strict' => env('PANDORA_TENANCY_STRICT', false)` under `tenancy` in a published
+`config/pandora.php`.
+
+
 ## v0.2.1 — 2026-11-07
 
 A patch release with one fix. MCP discovery against Home Assistant's built-in server failed on

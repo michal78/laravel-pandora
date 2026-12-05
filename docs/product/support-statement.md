@@ -1,11 +1,11 @@
-# Support Statement — v0.2.1
+# Support Statement — v0.2.2
 
 > What Pandora supports, what it excludes by design, and what it ships **untested**. Read the third
 > section before depending on this in production.
 
 ## What the version number means
 
-`0.2.1`. The public API is usable and in use; it is not yet promised. Minor versions below `1.0.0`
+`0.2.2`. The public API is usable and in use; it is not yet promised. Minor versions below `1.0.0`
 may contain breaking changes, and will say so in `CHANGELOG.md` with an upgrade instruction.
 
 `1.0.0` is defined, not aspirational: it is when every criterion in
@@ -86,12 +86,12 @@ describing behaviour the package does not have — and fourteen controls that we
 test would have noticed the removal of. The recurring finding was a docblock stating a guarantee
 precisely with nothing but an accident enforcing it.
 
-**Two configured abilities gate nothing.** `pandora.audit.view` is declared, registered as a
-deny-by-default gate, and read nowhere, because the audit page it was written for does not exist.
-`pandora.tools.manage` likewise: the Tools page is read-only. Neither exposes anything — no audit
-record reaches any view, and no tool can be altered from the UI at all — but an operator granting or
-withholding either sees no change, and cannot discover that from outside. They are kept in the config
-rather than removed, because deleting a published key breaks a host that references it.
+**One configured ability gates nothing.** `pandora.tools.manage` is declared and read nowhere: the
+Tools page is read-only, so no tool can be altered from the UI at all. An operator granting or
+withholding it sees no change, and cannot discover that from outside. It is kept in the config rather
+than removed, because deleting a published key breaks a host that references it.
+(`pandora.audit.view` used to be the second; it now gates `AuditTrail::paginate()`. There is still
+no audit page in the control center: hosts read the log through the contract.)
 
 **Most Laravel AI SDK drivers.** The `laravel-ai` adapter passes the shared provider contract through
 the SDK's `anthropic` and `openai-compatible` drivers, on the native adapters' own recorded fixtures.

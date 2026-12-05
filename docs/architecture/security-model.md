@@ -52,7 +52,7 @@ unauthenticated HTTP request from the internet — because in effect it did.
 | # | Threat | Control |
 |---|---|---|
 | T1 | Injected instructions in a document/webpage/tool result cause a destructive tool call | Tool calls are authorized against the *actor's* abilities, not the agent's. Tools at the risk levels in `pandora.approvals.required_for` (`high`/`critical` by default) require approval. Untrusted content is delimited with a marker it **cannot write** — `UntrustedBlock` neutralises the closing tag — labelled, and kept out of the system position. The approval card shows the arguments that will execute, plus a labelled diff of anything a policy changed. Verified end to end by `Security/InjectionToDestructiveCallTest`: a model reads a poisoned document, demands a refund, and is parked for a human. Also `UntrustedContextTest`, `ApprovalArgumentFidelityTest`, `ApprovalFloorAgreementTest`. |
-| T2 | Cross-tenant data leak | Tenant column on every data-bearing table + global scope + `TenantResolver`. Direct-ID lookups are always tenant-scoped. Explicit tests. |
+| T2 | Cross-tenant data leak | Tenant column on every data-bearing table + global scope + `TenantResolver`. Direct-ID lookups are always tenant-scoped. Optional **strict tenancy** makes a missing tenant fail closed instead of unscoped (§7). Explicit tests, including `Security/StrictTenancyTest`. |
 | T3 | Cross-session context leak (two users, one conversation; shared channel inbox) | Session is a security boundary keyed on `(tenant, agent, actor, channel, participant, origin)`. Context and memory retrieval are session-scoped. **Channel identity is never application identity**: an unlinked participant gets no actor, no session and no run, and nothing infers a host user from a channel-supplied email, username or id (ADR-0015). Linking needs a code issued into the channel *and* redemption in an authenticated host session; a re-link bumps an epoch inside the isolation key, so a reassigned handle inherits nothing. Verified by `Channels/SessionIsolationTest`, `UnlinkedIdentityTest`, `LinkRedemptionTest`, `LinkRevocationTest`, `TenancyTest`. |
 | T4 | Provider credential exfiltration via prompt or tool output | Credentials resolve at HTTP-call time inside the adapter. Never in context, never in a step payload, never broadcast, never in an API resource. Redaction filter on logs, traces, broadcasts, API output. **No tool will hand one over on request**: `read_config` refuses credential-shaped keys even when an operator has allowlisted them, against a hard-coded baseline that `pandora.security.redact_keys` may extend and cannot narrow — the redaction list is tuned for output noise, so deriving the refusal from it alone let a logging decision weaken a security control. Verified by `Security/CredentialExtractionTest`. |
 | T5 | Workspace path traversal / symlink escape | Canonicalise, then assert the resolved real path is a descendant of the canonical root. Reject symlinks resolving outside. Disk-level root confinement as a second layer. A write re-resolves an existing leaf, so a symlinked `notes.txt` is refused even when its parent is contained. Verified by `Workspaces/ContainmentTest`, `RootsTest`, and `ContainmentLayersTest`, which drives `LocalStorage` directly because the quota lookup in `WorkspaceFiles::write()` otherwise refuses the escape first and hides the leaf check. |
@@ -64,7 +64,7 @@ unauthenticated HTTP request from the internet — because in effect it did.
 | T10 | Hostile MCP server (tool *descriptions* are an injection vector) | Remote tools untrusted until explicitly approved **per agent, per tool**. Namespaced, with resolution split by origin so a remote tool cannot resolve where a core one is expected. Descriptions bounded, escaped, marked foreign, never in an instruction position — and **inside the approval hash**, so rewriting one clears approval and fails the tool closed (ADR-0014). Verified by `Mcp/UntrustedDescriptionTest`, `SchemaHashTest`, `NamespaceTest`, `ApprovalTest`. |
 | T11 | Broadcast eavesdropping | Private channels with authorization callbacks. Payloads redacted before broadcast, in a `final broadcastWith()` no event can bypass. The guarantees are structural rather than conventional: `MessageCreated` carries ids and a role and no content, so a system prompt cannot be broadcast even by accident; no event carries tool arguments at all; an unclassified exception yields a fixed sentence rather than its own message. Verified by `Security/BroadcastAuthorizationTest`, `SecretRedactionTest`, `Realtime/BroadcastTest`. |
 | T12 | Webhook forgery / replay | HMAC signature over the body *and* timestamp, timestamp window, nonce store, per-endpoint secret, idempotency key. Replay protection is a unique insert, and only a uniqueness violation counts as "already processed" — a deadlock or lock timeout comes back out as a fault. Verified by `Automation/WebhookTest`, `IdempotencyTest`. `hash_equals()` is not behaviourally testable; only its timing differs. |
-| T13 | Unauthorized control-center access | Every page and action behind a gate, checked inside each component rather than by route middleware. No implicit "authenticated ⇒ admin". Separate abilities for prompts, tool I/O and costs. **`pandora.audit.view` and `pandora.tools.manage` gate nothing today**: there is no audit page and no tool management UI, so granting or withholding either changes nothing. Verified by `Security/ControlCenterGatingTest` — including a source-level rule that every class in `src/UI/Livewire/` calls `PandoraGate::authorize(` somewhere (a presence check per class, not per action) — and `ToolIoVisibilityTest`. |
+| T13 | Unauthorized control-center access | Every page and action behind a gate, checked inside each component rather than by route middleware. No implicit "authenticated ⇒ admin". Separate abilities for prompts, tool I/O and costs. **`pandora.tools.manage` gates nothing today**: there is no tool management UI, so granting or withholding it changes nothing. `pandora.audit.view` gates `AuditTrail::paginate()`, verified by `Security/AuditTrailTest`. Verified by `Security/ControlCenterGatingTest` — including a source-level rule that every class in `src/UI/Livewire/` calls `PandoraGate::authorize(` somewhere (a presence check per class, not per action) — and `ToolIoVisibilityTest`. |
 | T14 | Approval bypass via a race | Approval resolution is a transaction holding a row lock on the approval (`lockForUpdate()`); run ownership is a database lease in `RunLock`. An approval is consumed exactly once. At execution time the gatekeeper is consulted again against the approved arguments, and a *denied* answer stops the call. **Latent gap:** that re-check does not confirm the execution's own approval was granted — it is safe because every path that dispatches `ExecuteToolCall` today goes through gatekeeping or `ResumeApprovedRun`, and a new dispatch path would need it. Verified by `Security/ExactlyOnceUnderLockTest` (skips on SQLite, where row locks do not exist), `ApprovalRaceTest`, `ApprovalAuthorizationTest`, `Approvals/ApprovalResolutionTest`, `Performance/ConcurrentRunsTest` (the lease, across real processes). |
 | T15 | Mass assignment / unsafe deserialisation | No `$guarded = []`. Explicit fillable. Payloads stored as JSON of scalars; no PHP serialisation of user-influenced data. Asserted by reflection over every model in `src/` in `Architecture/ModuleBoundaryTest`, so a model added later cannot omit it — until 2026-08-17 the rule was a sentence here and a comment on two of the twenty-nine models. |
 
@@ -97,10 +97,11 @@ authenticated user is an administrator:
 
 The host may override every one via configuration callbacks or by binding its own resolver.
 
-`pandora.audit.view` and `pandora.tools.manage` are registered and consulted by nothing: the surfaces
-they were written for (an audit page, tool management) do not exist. They are kept so a host that
-references them does not break, and `Security/ControlCenterGatingTest` names them as the only two
-exceptions so a third unused ability cannot hide behind them.
+`pandora.tools.manage` is registered and consulted by nothing: there is no tool management UI. It is
+kept so a host that references it does not break, and `Security/ControlCenterGatingTest` names it as
+the only exception so a second unused ability cannot hide behind it. `pandora.audit.view` gates
+reading the audit log through the `AuditTrail` contract (there is no audit page in the control
+center; hosts build their own on the contract).
 
 ### Argument modification
 
@@ -148,6 +149,19 @@ Single-tenant applications get a null tenant and every scope becomes a no-op —
 required. Multi-tenant applications bind their own resolvers. Every data-bearing table carries a
 nullable `tenant_id`; a global scope applies it; queued jobs carry the tenant context explicitly
 rather than re-resolving from a request that no longer exists.
+
+**Strict tenancy (`pandora.tenancy.strict`).** By default a null tenant disables the scope, which is
+right for a single-tenant app and a cross-tenant leak in a multi-tenant one the moment any code path
+runs without a context. With `strict` on, a null tenant fails closed: tenant scopes match only global
+(null-tenant) rows, and creating a tenant-owned row without a tenant throws `MissingTenantContext`
+unless the write is wrapped in `TenantManager::global()`. Deliberate cross-tenant reads still use
+`acrossAllTenants()`. Multi-tenant hosts should turn it on. Verified by `Security/StrictTenancyTest`.
+
+**Reading the audit log.** Hosts write to and read Pandora's audit log through the `AuditTrail`
+contract: `record()` stamps tenant, actor, correlation id and request and redacts metadata exactly
+as Pandora's own entries are; `paginate()` is scoped to the current tenant (there is no tenant
+parameter), requires `pandora.audit.view` for the current user actor (a system actor is refused),
+and returns immutable DTOs. Verified by `Security/AuditTrailTest`.
 
 ## 8. Data protection
 
