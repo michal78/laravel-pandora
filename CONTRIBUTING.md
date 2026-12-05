@@ -48,8 +48,9 @@ workflow reads the first `## vX.Y.Z` heading in `CHANGELOG.md`, and if no tag of
 tags the commit and publishes a GitHub Release with that section as the body. It no-ops when the
 heading has not moved, so a documentation fix on `master` releases nothing.
 
-Cutting a release is therefore one edit — the CHANGELOG heading — and a merge. There is no other
-button, and nothing else may create a tag.
+Cutting a release is therefore two edits — the CHANGELOG heading, and `Pandora::VERSION` in
+`src/Pandora.php` to match it — and a merge. `Feature/VersionTest` fails if the two disagree, so
+the second edit cannot be forgotten. There is no other button, and nothing else may create a tag.
 
 ## Commits and PRs
 

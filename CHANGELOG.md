@@ -10,6 +10,15 @@ All notable changes to this project are documented here. The format follows
 > merging to `master` — there is no other button.
 
 
+## Unreleased
+
+### Fixed
+
+- **`Pandora::version()` reports the installed release.** It returned `0.1.0-dev` in every release
+  through v0.2.2, so `pandora:status`, the dashboard and the control-center footer all showed it.
+  The number now lives in `Pandora::VERSION`, and `Feature/VersionTest` fails until it matches the
+  first `## vX.Y.Z` heading here. Cutting a release now takes two edits instead of one.
+
 ## v0.2.2 — 2026-12-05
 
 Opt-in strict tenancy, so a missing tenant fails closed, and a public `AuditTrail` contract for
