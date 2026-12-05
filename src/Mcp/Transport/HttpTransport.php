@@ -8,6 +8,7 @@ use Illuminate\Http\Client\Factory as HttpFactory;
 use Pandora\Exceptions\McpDenied;
 use Pandora\Mcp\McpServer;
 use Pandora\Providers\Credentials\CredentialManager;
+use Psr\Http\Message\ResponseInterface;
 
 /**
  * MCP over HTTP, speaking JSON-RPC 2.0.
@@ -37,6 +38,9 @@ use Pandora\Providers\Credentials\CredentialManager;
  */
 final readonly class HttpTransport implements McpTransportContract
 {
+    /** How much of a response body is pulled per read while enforcing the cap. */
+    private const READ_CHUNK_BYTES = 8192;
+
     public function __construct(
         private HttpFactory $http,
         private CredentialManager $credentials,
@@ -91,7 +95,12 @@ final readonly class HttpTransport implements McpTransportContract
                 // chosen entirely by the far end. This is the one outbound
                 // surface the package has, and T6b is the reason it now has a
                 // fixed destination.
-                ->withOptions(['allow_redirects' => false])
+                //
+                // `stream` so the body is NOT buffered by the client before we
+                // see it: the size cap below reads it in bounded chunks and
+                // stops at the limit, instead of measuring a body that is
+                // already wholly in memory.
+                ->withOptions(['allow_redirects' => false, 'stream' => true])
                 ->withHeaders($this->headers($server))
                 ->asJson()
                 ->acceptJson()
@@ -132,13 +141,10 @@ final readonly class HttpTransport implements McpTransportContract
             );
         }
 
-        $body = $response->body();
-
-        // Measured before decoding. `json_decode` on a hostile body is the
-        // thing the cap exists to prevent.
-        if (strlen($body) > $maxBytes) {
-            throw McpDenied::responseTooLarge($server->slug, $maxBytes);
-        }
+        // Measured before decoding, and while reading. `json_decode` on a
+        // hostile body is the thing the cap exists to prevent, and so is
+        // holding that body in memory in the first place.
+        $body = $this->boundedBody($server, $response->toPsrResponse(), $maxBytes);
 
         try {
             /** @var array<string, mixed> $decoded */
@@ -161,6 +167,60 @@ final readonly class HttpTransport implements McpTransportContract
         $result = (array) ($decoded['result'] ?? []);
 
         return $result;
+    }
+
+    /**
+     * Read at most `$maxBytes` of the body, and refuse the moment there is
+     * more.
+     *
+     * A declared `Content-Length` over the cap is refused without reading a
+     * byte. Otherwise the stream is pulled in chunks and abandoned as soon as
+     * the running total crosses the cap, so a hostile server can cost this
+     * worker at most the cap plus one chunk -- not whatever it chose to send.
+     *
+     * @throws McpDenied
+     */
+    private function boundedBody(McpServer $server, ResponseInterface $response, int $maxBytes): string
+    {
+        $declared = $response->getHeaderLine('Content-Length');
+
+        if ($declared !== '' && ctype_digit($declared) && (int) $declared > $maxBytes) {
+            throw McpDenied::responseTooLarge($server->slug, $maxBytes);
+        }
+
+        $stream = $response->getBody();
+        $body = '';
+
+        try {
+            while (! $stream->eof()) {
+                $chunk = $stream->read(self::READ_CHUNK_BYTES);
+
+                if ($chunk === '') {
+                    // A stream that is not at EOF and yields nothing has
+                    // nothing more to give right now; treating it as the end
+                    // keeps a stalled body from spinning this loop.
+                    break;
+                }
+
+                $body .= $chunk;
+
+                if (strlen($body) > $maxBytes) {
+                    $stream->close();
+
+                    throw McpDenied::responseTooLarge($server->slug, $maxBytes);
+                }
+            }
+        } catch (\RuntimeException $e) {
+            if ($e instanceof McpDenied) {
+                throw $e;
+            }
+
+            // The connection went away mid-body. From here that is the same
+            // fact as never answering.
+            throw McpDenied::serverUnavailable($server->slug, $e->getMessage());
+        }
+
+        return $body;
     }
 
     /**
