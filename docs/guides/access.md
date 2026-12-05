@@ -126,7 +126,8 @@ Gate::define('pandora.chat.agent.finance', fn (User $user) => $user->inFinanceTe
 
 When `realtime.enabled` is on, Pandora registers private channels and
 authorizes each subscription on the server. The id in a channel name is an
-input, never a claim.
+input, never a claim. The names below use the default prefix; `pandora.` is
+`realtime.channel_prefix`.
 
 | Channel | Who may subscribe |
 |---|---|
@@ -139,8 +140,12 @@ input, never a claim.
 
 The run channel is stricter than the run page for runs with no conversation.
 The page allows any `access` holder; the channel needs the actor or
-`runs.trace.view`. The packaged pages load no Echo client and do not subscribe
-to these channels at all; see [installation](installation.md#realtime-optional).
+`runs.trace.view`. The packaged pages subscribe only when live updates are on
+(an Echo client named in `ui.vite` or `ui.head_view`, and broadcasting on). The
+chat subscribes to the conversation channel and run detail to the run channel,
+and each subscription goes through the same authorization. Without live updates
+they load no Echo client and subscribe to nothing; see
+[installation](installation.md#realtime-optional).
 
 ## Console commands
 

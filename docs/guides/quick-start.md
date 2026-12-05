@@ -170,10 +170,11 @@ database every `pandora.realtime.poll_interval_ms` (2,500 ms by default). It sho
 → completed, and if the provider streams, the answer grows with each poll because deltas are written
 to the database as they arrive. Reload mid-run and nothing is lost: the database is authoritative.
 
-Reverb is not needed for any of this. The packaged layout loads no Laravel Echo client, so broadcast
-events do not reach the packaged pages. Pandora still broadcasts run, message and approval events
-when `pandora.realtime.enabled` is on. A host that loads Echo into its own copy of the layout gets
-re-renders on those events between polls.
+Reverb is not needed for any of this. By default the packaged layout loads no Laravel Echo client,
+so broadcast events do not reach the packaged pages. To make the chat stream live instead, set up
+broadcasting in your app (`php artisan install:broadcasting`) and point `PANDORA_UI_VITE` at the Vite
+entry that defines `window.Echo`. The answer then appears as it is generated, and polling becomes a
+fallback for when Echo is disconnected. See [installation](installation.md#realtime-optional).
 
 `/pandora/runs/{run}` shows the full trace — context construction, model request, model response,
 timings, tokens and errors.

@@ -86,10 +86,13 @@ Streaming is not in tension with Approach C once you separate the two timescales
 The browser therefore has two independent paths to correct state: the live broadcast, and the
 database. It never depends on the broadcast alone. This is the rule stated in `realtime-model.md`.
 
-*As shipped:* the server half is built — deltas are coalesced, persisted and broadcast together —
-but the packaged control center loads no Echo client and polls the database instead, so the
-database is the only path its pages use. A host that wires Echo gets the broadcast path too. See
-ADR-0011's amendment.
+*As shipped:* the server half is built — deltas are coalesced, persisted and broadcast together,
+the broadcast redacted across chunk boundaries. The packaged control center has no JavaScript build
+of its own, so by default it loads no Echo client and polls the database, which is then the only
+path its pages use. When broadcasting is on and the host names its own Echo bundle
+(`pandora.ui.vite` or `pandora.ui.head_view`), the chat and run-detail pages take both paths: the
+chat appends deltas in the browser, and polling becomes a fallback for when Echo is disconnected.
+See `realtime-model.md` §6 and ADR-0011's amendment.
 
 ---
 
@@ -131,7 +134,7 @@ ADR-0011's amendment.
                             │  redacted, versioned DTOs
                             ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│ Realtime broadcasts (optional) · Livewire control center (polls) │
+│ Realtime broadcasts (optional) · control center (live or polls)  │
 └─────────────────────────────────────────────────────────────────┘
 ```
 

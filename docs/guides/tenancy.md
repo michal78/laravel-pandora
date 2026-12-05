@@ -54,9 +54,9 @@ its own override, so your `with()` can be a pass-through.
 A resolver must be safe to call outside an HTTP request. In a worker it is
 asked only when nothing has overridden the tenant.
 
-**`tenancy.enabled` switches nothing on.** The only reader is `pandora:status`,
-which prints `enabled` when it is set. Binding a resolver that returns a tenant
-is what turns tenancy on.
+**`tenancy.enabled` switches nothing on.** Nothing in the package reads it, not
+even `pandora:status`. Binding a resolver that returns a tenant is what turns
+tenancy on.
 
 ## What the scope does
 
@@ -185,12 +185,15 @@ Resolving the tenant from the bearer token is the host's job, in
 php artisan pandora:status
 ```
 
-The `Tenancy` line reads `single-tenant`, `enabled` (when `tenancy.enabled` is
-true) or `enabled (strict)`. It reflects those two config flags only. It does
-not check that a resolver is bound or returns anything. On a fresh install:
+The `Tenancy` line reports the bound resolver and whether `TenantManager`
+enforces strict mode: `single-tenant (null resolver)`, `single-tenant, strict
+(null resolver: only global rows)`, `multi-tenant (not strict)` or
+`multi-tenant, strict`, the last two followed by the resolver's class name. It
+does not call the resolver, so it cannot tell you that your resolver returns a
+tenant. On a fresh install:
 
 ```text
-  Tenancy ...................................................... single-tenant
+  Tenancy ...................................... single-tenant (null resolver)
 ```
 
 ## Related

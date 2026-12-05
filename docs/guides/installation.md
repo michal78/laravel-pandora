@@ -9,7 +9,7 @@
 | Database | MySQL 8.4, MariaDB 11, PostgreSQL 17 — the versions CI runs — or SQLite for development (see below). Other versions are untested. |
 | Queue | any Laravel queue driver |
 | Livewire 4 | optional — required only for the control center |
-| Reverb | optional — the packaged UI polls and loads no Echo client; broadcasts are for hosts that wire their own |
+| Reverb | optional — the packaged UI polls by default, and updates live once your app's Echo client is named in `PANDORA_UI_VITE` (see [Realtime](#realtime-optional)) |
 | Redis / Horizon | optional — never required by the core runtime |
 | Vector database | optional — never required; default memory retrieval is lexical |
 
@@ -51,12 +51,16 @@ Orchestra Testbench, with SQLite. The migration list is shortened; there are 32:
   config/pandora.php ............................................... published
   migrations ....................................................... published
 
+   INFO  Preparing database.
+
+  Creating migration table ....................................... 5.22ms DONE
+
    INFO  Running migrations.
 
-  2026_12_05_215629_create_pandora_agents_table ................. 16.03ms DONE
-  2026_12_05_215630_create_pandora_conversations_table .......... 25.22ms DONE
+  2026_12_05_230259_create_pandora_agents_table ................. 14.32ms DONE
+  2026_12_05_230300_create_pandora_conversations_table .......... 17.19ms DONE
   ...
-  2026_12_05_215700_name_pandora_embeddings_vector_index_by_prefix  0.03ms DONE
+  2026_12_05_230330_name_pandora_embeddings_vector_index_by_prefix  0.04ms DONE
 
 
    INFO  Remaining setup.
@@ -64,20 +68,30 @@ Orchestra Testbench, with SQLite. The migration list is shortened; there are 32:
   1. Queue
      Pandora runs agents on a queue -- a web request is never held open for a run.
   ...
+  3. Live updates (optional; the control center polls without them)
+     Out of the box the control center POLLS the database every few seconds
+     (`pandora.realtime.poll_interval_ms`) and shows the same thing with or
+     without a broadcaster. To make it update live over Reverb (or Pusher, Ably
+     ...), set up broadcasting and Echo in your app, then point Pandora at the
+     Vite entry that defines `window.Echo`:
+
+       php artisan install:broadcasting
+       PANDORA_UI_VITE=resources/js/echo.js    (also listed in vite.config.js inputs)
+
+     Streamed answers then append as they arrive and polling becomes a fallback for
+     when Echo is disconnected. Not on Vite? Set PANDORA_UI_HEAD_VIEW to a view that
+     loads Echo instead. PANDORA_REALTIME_ENABLED=false turns broadcasting off, and
+     every page polls. `php artisan pandora:status` reports which mode is active.
+  ...
   7. Authorization
-     Pandora defines a gate per ability. By default any authenticated user may access
-     and chat, and every administrative ability is DENIED. Define gates of the same
-     name in your application to take control.
+     Pandora defines a gate per ability. By default any authenticated user may access,
+     chat and view token usage (`usage.view`); every other ability -- costs included --
+     is DENIED. Define gates of the same name in your application to take control.
 
   Then open /pandora, and run php artisan pandora:status to check things over.
 
    INFO  Pandora is installed.
 ```
-
-Two of the installer's own sentences are less accurate than this guide. Its "Realtime" step says
-Reverb streams runs live; the packaged UI does not load Echo and polls instead (see
-[Realtime](#realtime-optional)). Its "Authorization" step omits `usage.view`, which is also allowed
-by default.
 
 ## Upgrading
 
@@ -156,22 +170,68 @@ the jobs routed there wait forever.
 
 ## Realtime (optional)
 
-The packaged control center does not need a broadcaster. Its layout loads no Laravel Echo client.
-The chat, runs and run-detail pages poll the database every `pandora.realtime.poll_interval_ms`
-(2,500 ms by default) while a run is active, and stop polling when nothing is running. A streamed
-answer is written to the database as it arrives, so each poll shows more of it.
+**Out of the box the control center polls.** The package ships no JavaScript build, so its layout
+loads no Laravel Echo client of its own. The chat, runs and run-detail pages poll the database
+every `pandora.realtime.poll_interval_ms` (2,500 ms by default) while a run is active, and stop
+polling when nothing is running. A streamed answer is written to the database as it arrives, so
+each poll shows more of it. This needs no broadcaster.
 
-Pandora still emits broadcast events when `pandora.realtime.enabled` is true (the default):
-run state changes, assistant deltas, completed assistant messages and new messages. The channel
-authorization routes are registered too. The Livewire components listen for those events. They hear
-them only if the host loads Echo into the page, for example by publishing the views and adding Echo
-to its copy of `pandora::layouts.app`. A host that wants that installs a broadcaster as usual:
+**To make it update live**, over Reverb or any Echo or pusher-protocol broadcaster, give the layout
+*your* Echo client:
 
-```bash
-composer require laravel/reverb
-php artisan reverb:install
-php artisan reverb:start
-```
+1. Set up broadcasting in your application. This installs Reverb and Echo and creates
+   `resources/js/echo.js`:
+
+   ```bash
+   php artisan install:broadcasting
+   ```
+
+2. Make that file a Vite input in `vite.config.js`:
+
+   ```js
+   laravel({ input: ['resources/css/app.css', 'resources/js/app.js', 'resources/js/echo.js'] })
+   ```
+
+   You can point Pandora at `resources/js/app.js` instead if it imports `./echo` and nothing else
+   unsuitable. **Do not load a second Alpine.** Livewire bundles Alpine, so an entry point that also
+   starts Alpine will clash with it.
+
+3. Name the entry point, build, and start the servers:
+
+   ```env
+   PANDORA_UI_VITE=resources/js/echo.js
+   ```
+
+   ```bash
+   npm run build             # or npm run dev
+   php artisan reverb:start
+   php artisan queue:work
+   ```
+
+4. Check it. `php artisan pandora:status` should say `live via broadcasting`:
+
+   ```text
+     Control center updates  live via broadcasting (polling fallback every 2500 ms)
+     Broadcast events .... emitted (for the control center and any host frontend)
+   ```
+
+`PANDORA_UI_VITE` takes several entry points, comma-separated.
+`PANDORA_UI_VITE_BUILD_DIRECTORY` names a non-default build directory. Not on Vite? Set
+`PANDORA_UI_HEAD_VIEW` to a view, rendered in the layout's `<head>`, that loads Echo and sets
+`window.Echo`. If `PANDORA_UI_VITE` is set but the Vite manifest does not exist, Laravel's `@vite`
+throws as it would on your own pages. The control center then fails loudly rather than silently
+polling. With neither key set, the layout emits nothing new and needs no manifest.
+
+With live updates on, the chat appends streamed text as it arrives, without a server request per
+chunk, and the chat and run-detail pages poll only as a fallback: at the normal interval while Echo
+is disconnected, at four times the interval as a safety net while it is connected, and once on every
+reconnect. The runs list still polls. Streamed text is redacted before it is broadcast, including a
+credential split across two chunks. The saved message is not, and the chat shows it from the
+database once the answer completes.
+
+A published `config/pandora.php` from before this release has no `ui.vite`,
+`ui.vite_build_directory` or `ui.head_view` keys. You do not need them there: the package defaults
+read the environment variables. Add them to your copy only if you want them listed.
 
 To stop Pandora broadcasting and registering its channel routes:
 
@@ -179,9 +239,23 @@ To stop Pandora broadcasting and registering its channel routes:
 PANDORA_REALTIME_ENABLED=false
 ```
 
-The packaged pages behave the same either way. `pandora:status` prints `Realtime ... enabled` or
-`polling fallback` from this flag alone. It does not tell you whether a broadcaster is running, or
-whether any page is listening.
+Every page then polls, whatever `PANDORA_UI_VITE` says. `pandora:status` reports the mode from the
+same check the layout uses. Without a client named it reads:
+
+```text
+  Control center updates  polling every 2500 ms (set pandora.ui.vite to go live)
+  Broadcast events .... emitted (for a host frontend with its own Echo client)
+```
+
+and with a client named but broadcasting off:
+
+```text
+  Control center updates  polling every 2500 ms (Echo client configured, but broadcasting is off)
+  Broadcast events ....................................................... off
+```
+
+It reads configuration only. It does not tell you whether Reverb is running or whether a browser is
+connected, which is why the live mode still names its polling fallback.
 
 ## Configure a provider
 
@@ -234,9 +308,10 @@ On the fresh install above, before any agent is registered:
   Version .............................................................. 0.2.2
   Default provider ...................................................... fake
   Default model ................................................... fake-model
-  Realtime ........................................................... enabled
+  Control center updates  polling every 2500 ms (set pandora.ui.vite to go live)
+  Broadcast events .... emitted (for a host frontend with its own Echo client)
   Control center ..................................................... enabled
-  Tenancy ...................................................... single-tenant
+  Tenancy ...................................... single-tenant (null resolver)
 
    INFO  Providers.
 
@@ -294,7 +369,7 @@ release; the output quoted earlier in this guide is. The environment, for refere
 | PHP | 8.5.8 (Sail container) |
 | Database | MySQL 8.4 |
 | Queue / cache | Redis |
-| Broadcasting | `log` — no Reverb; the packaged UI polls in any case |
+| Broadcasting | `log` — no Reverb, so the packaged UI polled |
 
 ### Local path installation
 
@@ -355,8 +430,9 @@ tests want. Pace it to make a run last long enough to watch:
 PANDORA_FAKE_CHUNK_DELAY_MS=60
 ```
 
-The chat page polls every 2.5 seconds, so a paced answer grows in steps, one per poll, not token by
-token.
+Without live updates the chat page polls every 2.5 seconds, so a paced answer grows in steps, one
+per poll, not chunk by chunk. With live updates on (see [Realtime](#realtime-optional)) it grows as
+each chunk is broadcast.
 
 ### A worker is required
 

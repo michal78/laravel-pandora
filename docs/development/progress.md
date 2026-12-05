@@ -39,7 +39,10 @@ its infrastructure missing**, and the release workflow able to publish `v1.0.0-r
 defects.
 
 What was deliberately left alone is in the support statement's *Known limitations* and *Shipped
-untested* sections, the largest being that the packaged UI polls and loads no Echo client.
+untested* sections. The largest, that the packaged UI polled and loaded no Echo client, was closed
+later on the same branch: the UI polls by default and updates live over broadcasting when
+`pandora.ui.vite` (or `ui.head_view`) names the host's Echo client. A browser on real Reverb is
+verified by hand only (`phase-9-walkthrough.md`, section 1).
 
 ---
 

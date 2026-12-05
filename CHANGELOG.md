@@ -24,8 +24,14 @@ and their query counts asserted. Every CI leg now has to prove it ran on the eng
 the number of skipped tests it declared. The release workflow handles pre-release versions
 correctly.
 
+The control center can now update live over Reverb, or any Echo broadcaster, by loading the host's
+own Echo bundle (`PANDORA_UI_VITE`). It still ships no JavaScript build, and it still polls when
+that is not configured. Streamed text is now redacted before it is broadcast, including a
+credential split across two chunks, which used to reach the browser whole.
+
 **This should be a minor release, not a patch.** It adds public API (`RunAccess`, `DisabledBy`,
-`AgentRunCommand::WAITING`, `ContextSection::$required`, a migration) and it carries breaking
+`AgentRunCommand::WAITING`, `ContextSection::$required`, `LiveUpdates`, `ui.*` config keys, a
+migration) and it carries breaking
 changes. Read **Upgrading** at the end of this section before you deploy. Most of the breaks are
 permissions that were missing and now apply.
 
@@ -111,8 +117,45 @@ permissions that were missing and now apply.
   for. A remote tool's approval now replaces only the allowlist check. The intersection carries the
   remote tools both agents hold a live approval for, and `advertise()` offers only what a call would
   be allowed. (`ToolGatekeeper`, `AbilityIntersection`; `Security/RemoteToolNarrowingTest`)
+- **Streamed answers are redacted before they are broadcast, across chunk boundaries.**
+  `AssistantDeltaReceived` text was never put through the text redactor at all: the base event
+  redacts only by *key*, and `delta` is not a sensitive key. Redacting each chunk on its own would
+  not have been enough either, because a credential split across two chunks matches no pattern in
+  either half. `RunBroadcaster` now holds back the trailing word (and a preceding `Bearer`) until
+  later text shows it ended, redacts what it releases, and flushes the held tail, redacted, before
+  the completed event. The tail is capped at 2048 characters, so one unbroken word cannot stall the
+  stream. The event also text-redacts its own delta as a second line of defence. The persisted
+  message is unchanged and still holds the raw text; only the broadcast path is redacted.
+  (`RunBroadcaster`, `AssistantDeltaReceived`; `Security/StreamedSecretRedactionTest`)
 
 ### Added
+
+- **The control center can update live over Reverb, or any Echo or pusher-protocol broadcaster.**
+  The package still ships no JavaScript build. It loads *your* Echo client instead. Set
+  `pandora.ui.vite` (env `PANDORA_UI_VITE`, comma-separated, default null) to the Vite entry point
+  that defines `window.Echo`, for example `resources/js/echo.js` as created by
+  `php artisan install:broadcasting`. `pandora.ui.vite_build_directory`
+  (`PANDORA_UI_VITE_BUILD_DIRECTORY`) names a non-default build directory. Hosts that don't use
+  Vite can set `pandora.ui.head_view` (`PANDORA_UI_HEAD_VIEW`) to a view rendered in the layout's
+  `<head>`. Live updates are on only when broadcasting is on (`realtime.enabled`) *and* one of these
+  is set. Otherwise the layout emits nothing new, needs no Vite manifest, and every page polls as
+  before. A browser on real Reverb is verified by hand only; the checklist is section 1 of
+  `docs/development/phase-9-walkthrough.md`.
+- **Streamed answers are appended in the browser.** With live updates on, a small inline script in
+  the chat view listens for `.pandora.assistant.delta` and writes the text with `textContent`, never
+  as HTML, into the bubble addressed by `data-pd-stream-message` / `data-pd-stream-text` (the
+  message id). Deltas cause no Livewire request; only `message.created`, `assistant.completed` and
+  `run.status_changed` reach the server. A gap in a message's sequence (a reload mid-stream, a
+  dropped frame) drops the local copy and re-reads the database, throttled to the poll interval.
+- **Polling becomes a fallback when live updates are on.** Pages render `data-pd-live-poll` instead
+  of `wire:poll`. A layout timer polls them at `poll_interval_ms` only while Echo is not connected.
+  While connected it polls only as a safety net at 4x the interval, and it refreshes once on every
+  (re)connect. The runs list still polls in both modes.
+- **`Pandora\UI\LiveUpdates`**: the single place that decides live vs polling (`enabled()`) and
+  builds channel names from `realtime.channel_prefix`.
+- **`Pandora\UI\Livewire\ConversationListener`** (`pandora.conversation-listener`): the chat's
+  subscription to one conversation's channel, a child component keyed by conversation id. It relays
+  the three events above to `Chat` as the Livewire event `pandora-conversation-updated`.
 
 - **Run trace pagination.** The run detail page shows fifty steps to a page (page name `steps`) and
   the full step count. A 500-step trace renders, and the page issues the same number of queries at
@@ -237,9 +280,18 @@ permissions that were missing and now apply.
   to blame a retention pruner that does not exist.
 - **`pandora:status`** reports single-tenant or multi-tenant from the bound resolver and whether
   strict mode is enforced, instead of "enabled" from `pandora.tenancy.enabled`, which gates nothing.
-  It reports that the control center polls, with the interval, and separately whether broadcast
-  events are emitted, instead of "Realtime: enabled" from the flag alone. **`pandora:install`** no
-  longer says Reverb streams runs live, and lists `usage.view` among the default grants.
+  It reports "Control center updates" (`live via broadcasting (polling fallback every N ms)` when
+  live updates are on, otherwise `polling every N ms` with a hint saying why) and separately
+  "Broadcast events" (whether they are emitted, and for whom), instead of "Realtime: enabled" from
+  the flag alone. **`pandora:install`** step 3 now explains how to go live instead of saying Reverb
+  streams runs live, and step 7 lists `usage.view` among the default grants.
+- **Echo listeners are built from `realtime.channel_prefix`.** They were hardcoded
+  `#[On('echo-private:pandora....')]` attributes, so a renamed prefix left the UI subscribed to
+  channels nothing broadcast on. `RunDetail` and `ConversationListener` now build them in
+  `getListeners()`, and register none unless live updates are on. `Chat` itself listens for the
+  Livewire event `pandora-conversation-updated` instead of Echo channels.
+- **The dashboard's "Realtime: Enabled" badge is now "Updates: Live / Polling"**, from
+  `LiveUpdates::enabled()` rather than the config flag alone.
 
 ### Fixed
 
@@ -319,6 +371,14 @@ permissions that were missing and now apply.
   refused it. (`Providers/ProviderHealthTest`)
 - **The MCP namespace error names the separator.** It told an operator dashes were allowed about a
   namespace refused for containing one.
+- **The chat stayed subscribed to the first conversation.** Livewire registers Echo listeners only
+  when a component mounts, and the chat switches conversation (or creates one on first send) without
+  remounting, so its listeners stayed on whichever conversation the page loaded with. They now live
+  on `ConversationListener`, keyed by conversation, so a new conversation mounts a new subscription.
+- **The last small chunk of a stream was never broadcast.** A final chunk below the flush thresholds
+  was saved but not handed to the broadcaster, so the broadcast deltas did not add up to the
+  message. It is now broadcast, so the deltas add up to the whole (redacted) message.
+  (`ContinueAgentRun`)
 
 ### Removed
 
@@ -444,6 +504,34 @@ deployment could have relied on.
     jobs use `PANDORA_QUEUE_AGENTS` and tool jobs `PANDORA_QUEUE_TOOLS`; nothing ever ran on the
     interactive or memory queues.
 27. **Code that matched the old `ImmutableRecord` delete message** must match the new text.
+28. **Live updates are opt-in; nothing changes unless you set `PANDORA_UI_VITE` or
+    `PANDORA_UI_HEAD_VIEW`.** A published `config/pandora.php` from before this release has no
+    `ui.vite`, `ui.vite_build_directory` or `ui.head_view` keys. They default to null from the
+    package, so the UI keeps polling. Add them to your published config only if you want them listed
+    there. To go live:
+    1. `php artisan install:broadcasting` (installs Reverb and Echo, and creates
+       `resources/js/echo.js`).
+    2. Make the entry a Vite input:
+       `laravel({ input: ['resources/css/app.css', 'resources/js/app.js', 'resources/js/echo.js'] })`.
+       You can point `PANDORA_UI_VITE` at `resources/js/app.js` instead if it imports `./echo` and
+       nothing else unsuitable. **Do not load a second Alpine:** Livewire bundles Alpine, so an entry
+       that also starts Alpine will clash.
+    3. `PANDORA_UI_VITE=resources/js/echo.js`, then `npm run build` (or `npm run dev`), then
+       `php artisan reverb:start` and a queue worker.
+    4. `php artisan pandora:status` should say `live via broadcasting`.
+29. **`PANDORA_UI_VITE` set without a Vite manifest fails loudly.** Laravel's `@vite` throws, as it
+    would on your own pages, and the control center errors instead of silently polling. Build your
+    assets, or unset the variable.
+30. **`Chat`'s `#[On('echo-private:…')]` attributes are gone.** `Chat::onRealtimeUpdate()` now
+    listens for the Livewire event `pandora-conversation-updated`, which `ConversationListener`
+    dispatches. If you customised the chat view or component, subclassed `Chat`, or dispatched to
+    those Echo listeners yourself, dispatch `pandora-conversation-updated` to `Chat` instead, and
+    keep `<livewire:pandora.conversation-listener>` in a published chat view. `RunDetail`'s
+    attribute likewise moved into `getListeners()`.
+31. **`AssistantDeltaReceived.delta` is text-redacted, and can lag by up to one word.** A delta is
+    delayed until the word it ends in is complete (bounded at 2048 characters). Consumers that
+    concatenate deltas get the same text, redacted. The final text still comes from the database on
+    `assistant.completed`, unredacted.
 
 
 ## v0.2.2 — 2026-12-05

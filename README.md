@@ -146,9 +146,10 @@ The request returns immediately. A queue worker performs the run. Anything the m
 goes in the message: the model sees the agent's instructions, its context providers and the
 conversation, not arbitrary values attached to the call. The control center follows the run by
 polling the database while it is active. If the provider streams, the answer is written to the
-database as it arrives, so each poll shows more of it. The refund pauses for a human approval. It
-costs nothing while it waits and survives a deploy, then resumes. Every step is in the trace. Every
-decision is in the audit log.
+database as it arrives, so each poll shows more of it. With Reverb and Echo set up in your app,
+point `PANDORA_UI_VITE` at your Echo bundle and the answer streams in live instead, with polling as
+the fallback. The refund pauses for a human approval. It costs nothing while it waits and survives a
+deploy, then resumes. Every step is in the trace. Every decision is in the audit log.
 
 ## What makes it different
 
@@ -159,7 +160,7 @@ decision is in the audit log.
 | **Runs pause for free** | An approval pause holds no worker and no memory. It can wait three days across two deploys. |
 | **Resumable by construction** | All continuation state is in the database. A worker crash loses at most one iteration. |
 | **Memory needs no vector database** | Lexical retrieval is the shipped path across all four databases. A vector store is an accelerator, never an authority. |
-| **Broadcasting is optional** | The database is authoritative. The packaged control center polls it, and broadcast events are emitted for hosts that wire their own Echo client. |
+| **Broadcasting is optional** | The database is authoritative. The packaged control center polls it by default, and updates live over Reverb (or any Echo broadcaster) when you point `PANDORA_UI_VITE` at your own Echo bundle. |
 | **Redis and Horizon are optional** | The core runtime needs a plain Laravel queue and nothing else. |
 | **Nothing is forced** | Headless mode installs no routes, no views, no Livewire. |
 
@@ -171,7 +172,7 @@ decision is in the audit log.
 | **Laravel** | 13.x |
 | **Database** | SQLite · MySQL 8.4 · MariaDB 11 · PostgreSQL 17 — all in CI |
 | **Queue** | any Laravel queue backend |
-| **Optional** | Livewire 4 (control center) · a broadcaster such as Reverb (events for your own Echo client) · Redis/Horizon · pgvector |
+| **Optional** | Livewire 4 (control center) · a broadcaster such as Reverb plus your app's Echo client (live control center) · Redis/Horizon · pgvector |
 
 ## Installation
 
@@ -200,7 +201,7 @@ stability flag for that package on its own:
 composer require michal78/laravel-pandora:dev-development
 ```
 
-The installer is idempotent, publishes config and migrations, explains Reverb / queue / scheduler
+The installer is idempotent, publishes config and migrations, explains live updates / queue / scheduler
 setup, and **deliberately creates no default agent.**
 
 ### Quick start

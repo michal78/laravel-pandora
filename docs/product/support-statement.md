@@ -144,16 +144,26 @@ it is named in `docs/development/phase-9-acceptance.md`.
 
 ### Realtime
 
-- **The packaged control center does not load Laravel Echo.** The live views (the chat thread, the runs
-  list and run detail) update by Livewire polling. The broadcast events, their redaction and
-  the private-channel authorization are tested. A browser receiving them over a real Reverb
-  connection is not: no CI leg runs Reverb, and the packaged UI would not listen if one did. A host
-  that wants push updates must load Echo in its own layout and subscribe to the documented channels.
-- **Redacting streamed deltas when a secret is split across chunks.** Each broadcast payload is
-  redacted on its own. A credential that arrives split across two streamed deltas is in neither
-  chunk whole, so per-chunk redaction cannot match it. The completed-message broadcast is redacted
-  whole. The deltas that went out before it were not. No test covers the split
-  case.
+- **Live updates in a real browser against Reverb are verified by hand only.** The control center
+  polls by default. It updates live when broadcasting is on and the host names its own Echo client
+  (`pandora.ui.vite` / `PANDORA_UI_VITE`, or `pandora.ui.head_view`). The suite asserts the seams:
+  what the layout emits in each mode, the listener names and their channel prefix, the poll
+  attributes, the channel authorization and the redaction. It cannot open a websocket: no CI leg
+  runs Reverb, and the suite has no JavaScript runner. The inline scripts (the delta append, the gap
+  refresh, the fallback timer and the refresh on reconnect) have no automated test. The manual
+  checklist is section 1 of `docs/development/phase-9-walkthrough.md`.
+- **The saved assistant message is not redacted.** Streamed deltas are redacted across chunk
+  boundaries before they are broadcast (`Security/StreamedSecretRedactionTest`), and so is every
+  other broadcast payload. The message row keeps the raw text, and after `assistant.completed` the
+  chat re-renders it from the database for whoever may read the conversation. Only the broadcast
+  path is redacted.
+- **The runs list polls in both modes.** It has no listener, because there is no per-list channel
+  short of the tenant channel.
+- **Live pages still poll while connected**, as a safety net at four times
+  `pandora.realtime.poll_interval_ms`. The factor is a constant in the layout script, not config.
+  The fallback's connection check knows the pusher-protocol connector (Reverb, Pusher, Ably's
+  compatibility mode) and socket.io; under any other connector the pages poll at the normal
+  interval.
 
 ### Delivery to the outside world
 
@@ -243,8 +253,6 @@ is a missing feature rather than a broken guarantee, and each is documented wher
   recorded.
 - **Stalled runs are reported, not recovered.** `pandora:status` lists them; an operator cancels or
   re-dispatches.
-- **Livewire listeners hardcode the `pandora.` channel prefix** and ignore
-  `pandora.realtime.channel_prefix`. This matters only to a host that wires Echo itself.
 
 The full inventory of what the suite's fakes structurally cannot prove is
 `docs/development/fake-boundaries.md`.
