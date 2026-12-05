@@ -6,7 +6,6 @@ namespace Pandora\Mcp;
 
 use Pandora\Audit\AuditLogger;
 use Pandora\Exceptions\McpDenied;
-use Pandora\Mcp\Enums\ServerHealth;
 use Pandora\Mcp\Transport\TransportFactory;
 
 /**
@@ -36,6 +35,7 @@ final readonly class Discovery
     public function __construct(
         private TransportFactory $transports,
         private AuditLogger $audit,
+        private HealthProbe $health,
     ) {}
 
     /**
@@ -48,19 +48,12 @@ final readonly class Discovery
         try {
             $descriptors = $this->transports->for($server)->listTools($server);
         } catch (McpDenied $e) {
-            $server->update([
-                'health' => ServerHealth::Unhealthy->value,
-                'health_message' => mb_substr($e->getMessage(), 0, 500),
-                'last_probed_at' => now(),
-            ]);
-
-            $this->audit->record(
-                action: 'mcp.server_unreachable',
-                targetType: 'mcp_server',
-                targetId: (string) $server->getKey(),
-                severity: 'warning',
-                metadata: ['server' => $server->slug, 'reason' => $e->reason],
-            );
+            // Counted, not condemned. One failed discovery used to mark the
+            // server unhealthy outright -- and since only a SUCCESSFUL
+            // discovery wrote it back, a single reset connection withdrew a
+            // server's tools until somebody re-ran discovery by hand. The
+            // probe's rule applies instead: degraded first, unhealthy on a run.
+            $this->health->recordFailure($server, $e);
 
             throw $e;
         }
@@ -126,12 +119,11 @@ final readonly class Discovery
 
         $this->markWithdrawn($server, $seen);
 
-        $server->update([
-            'health' => ServerHealth::Healthy->value,
-            'health_message' => null,
-            'last_probed_at' => now(),
-            'last_discovered_at' => now(),
-        ]);
+        // Through the probe, so the failure counter resets here too. A server
+        // that answered discovery has answered; leaving its old count behind
+        // would let two failures a month apart add up to unhealthy.
+        $this->health->recordSuccess($server);
+        $server->update(['last_discovered_at' => now()]);
 
         $this->audit->record(
             action: 'mcp.discovery_completed',
