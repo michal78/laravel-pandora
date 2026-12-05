@@ -235,7 +235,21 @@
                         </table>
                     @endif
 
-                    @if ($canResolveApprovals)
+                    @php($approvalAction = $approvalActions[(string) $approval->getKey()] ?? null)
+
+                    @if ($approvalAction === 'confirm')
+                        <p class="pd-muted">This needs your confirmation before it runs.</p>
+                        <div class="pd-row">
+                            <button type="button" class="pd-btn pd-btn-primary pd-btn-sm"
+                                    wire:click="approve('{{ $approval->getKey() }}')">
+                                Confirm
+                            </button>
+                            <button type="button" class="pd-btn pd-btn-danger pd-btn-sm"
+                                    wire:click="denyApproval('{{ $approval->getKey() }}')">
+                                Decline
+                            </button>
+                        </div>
+                    @elseif ($approvalAction === 'resolve')
                         <div class="pd-row">
                             <button type="button" class="pd-btn pd-btn-primary pd-btn-sm"
                                     wire:click="approve('{{ $approval->getKey() }}')">

@@ -20,8 +20,9 @@ use Pandora\UI\PandoraGate;
 /**
  * The queue of decisions runs are waiting on.
  *
- * Resolving is gated on `pandora.approvals.resolve`, and gated again inside
- * ApprovalManager -- this page is a convenience, not the boundary.
+ * Resolving is gated on `pandora.approvals.resolve` -- or, for a confirmation,
+ * on being the person who asked -- and gated again inside ApprovalManager:
+ * this page is a convenience, not the boundary.
  */
 final class ApprovalsIndex extends Component
 {
@@ -107,11 +108,29 @@ final class ApprovalsIndex extends Component
             $query->where('status', $this->statusFilter);
         }
 
+        $approvals = $query->paginate(20);
+        $manager = app(ApprovalManager::class);
+        $actor = app(ActorManager::class)->current();
+        $actions = [];
+
+        // Per row, from the manager's own rule. `approvals.resolve` alone hid
+        // a requester's own confirmation from them; a requester who may only
+        // confirm is offered "confirm once" and "decline", never a scope that
+        // outlives the call (the manager refuses one anyway).
+        foreach ($approvals as $approval) {
+            $actions[(string) $approval->getKey()] = match (true) {
+                ! $approval->isPending() => null,
+                $manager->mayResolveOnlyAsRequester($approval, $actor) => 'confirm',
+                $manager->mayResolve($approval, $actor) => 'resolve',
+                default => null,
+            };
+        }
+
         return view('pandora::livewire.approvals-index', [
-            'approvals' => $query->paginate(20),
+            'approvals' => $approvals,
+            'actions' => $actions,
             'statuses' => ApprovalStatus::cases(),
             'scopes' => ApprovalScope::cases(),
-            'canResolve' => PandoraGate::allows('approvals.resolve'),
             'canViewIo' => PandoraGate::allows('tools.io.view'),
             'allowRemembered' => config('pandora.approvals.allow_remembered', true) === true,
         ])->layout('pandora::layouts.app', ['title' => 'Approvals']);

@@ -219,7 +219,7 @@ final class ApprovalManager
             }
 
             if ($authorize) {
-                $this->assertMayResolve($fresh, $resolver);
+                $this->assertMayResolve($fresh, $resolver, $scope);
             }
 
             // An approval whose window closed while it sat in the queue is
@@ -276,27 +276,73 @@ final class ApprovalManager
     }
 
     /**
+     * Whether this person may decide this approval at all.
+     *
+     * The same rule resolution enforces, exposed so a page can decide which
+     * buttons to draw from the manager's own answer rather than from a copy
+     * of it -- a page that only checked `approvals.resolve` hid the requester's
+     * own confirmation from them. Drawing a button is still not authority:
+     * `approve()` and `deny()` check again, under the row lock.
+     */
+    public function mayResolve(Approval $approval, ?ActorContext $resolver): bool
+    {
+        return $this->holdsResolveAbility($resolver) || $this->isRequesterConfirming($approval, $resolver);
+    }
+
+    /**
+     * Whether this person may decide it only because they asked for it --
+     * the requester of a confirmation, without `approvals.resolve`.
+     *
+     * Pages offer such a person "confirm" and "decline", and nothing that
+     * outlives this one call.
+     */
+    public function mayResolveOnlyAsRequester(Approval $approval, ?ActorContext $resolver): bool
+    {
+        return $this->isRequesterConfirming($approval, $resolver) && ! $this->holdsResolveAbility($resolver);
+    }
+
+    /**
      * @throws AuthorizationDenied
      */
-    private function assertMayResolve(Approval $approval, ?ActorContext $resolver): void
+    private function assertMayResolve(Approval $approval, ?ActorContext $resolver, ApprovalScope $scope): void
     {
-        if ($approval->isConfirmation()) {
-            // The person who asked confirms their own request; anyone else
-            // needs the ability, because confirming for somebody else is
-            // approving.
-            if ($resolver !== null
-                && $resolver->type === $approval->requested_by_type
-                && $resolver->id === $approval->requested_by_id) {
-                return;
+        if ($this->holdsResolveAbility($resolver)) {
+            return;
+        }
+
+        // The person who asked confirms their own request; anyone else needs
+        // the ability, because confirming for somebody else is approving.
+        if ($this->isRequesterConfirming($approval, $resolver)) {
+            // For this call only. A `run` or `remembered` confirmation is a
+            // standing decision, and `coveringApproval()` matches on tool and
+            // requester, not on kind -- so a requester who could widen their
+            // own confirmation would have pre-approved a later `approval`-kind
+            // pause for the same tool, which is exactly what they may not
+            // decide.
+            if ($scope !== ApprovalScope::Once) {
+                throw AuthorizationDenied::forAbility(PandoraGate::ability('approvals.resolve'));
             }
+
+            return;
         }
 
-        if ($resolver === null || $resolver->authorizable === null) {
-            throw AuthorizationDenied::forAbility(PandoraGate::ability('approvals.resolve'));
-        }
+        throw AuthorizationDenied::forAbility(PandoraGate::ability('approvals.resolve'));
+    }
 
-        if (! PandoraGate::forUser($resolver->authorizable, 'approvals.resolve')) {
-            throw AuthorizationDenied::forAbility(PandoraGate::ability('approvals.resolve'));
-        }
+    private function holdsResolveAbility(?ActorContext $resolver): bool
+    {
+        return $resolver !== null
+            && $resolver->authorizable !== null
+            && PandoraGate::forUser($resolver->authorizable, 'approvals.resolve');
+    }
+
+    private function isRequesterConfirming(Approval $approval, ?ActorContext $resolver): bool
+    {
+        return $approval->isConfirmation()
+            && $resolver !== null
+            && $approval->requested_by_type !== null
+            && $approval->requested_by_id !== null
+            && $resolver->type === $approval->requested_by_type
+            && $resolver->id === $approval->requested_by_id;
     }
 }
