@@ -24,7 +24,7 @@ beforeEach(function (): void {
     $this->user = $this->actingAsUser();
 });
 
-function execution(Run $run, string $tool, ToolExecutionStatus $status, int $attempt): void
+function keyedChatExecution(Run $run, string $tool, ToolExecutionStatus $status, int $attempt): void
 {
     ToolExecution::query()->create([
         'run_id' => $run->getKey(),
@@ -48,9 +48,9 @@ it('keys executions by run and call id, and shows the latest attempt', function 
     $first = $this->makeRun(['agent_id' => $agent->getKey(), 'conversation_id' => $conversation->getKey()]);
     $second = $this->makeRun(['agent_id' => $agent->getKey(), 'conversation_id' => $conversation->getKey()]);
 
-    execution($first, 'alpha_tool', ToolExecutionStatus::Denied, 1);
-    execution($second, 'beta_tool', ToolExecutionStatus::Failed, 1);
-    execution($second, 'beta_tool', ToolExecutionStatus::Succeeded, 2);
+    keyedChatExecution($first, 'alpha_tool', ToolExecutionStatus::Denied, 1);
+    keyedChatExecution($second, 'beta_tool', ToolExecutionStatus::Failed, 1);
+    keyedChatExecution($second, 'beta_tool', ToolExecutionStatus::Succeeded, 2);
 
     foreach ([[$first, 1], [$second, 2]] as [$run, $sequence]) {
         Message::query()->create([

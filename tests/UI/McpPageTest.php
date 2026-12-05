@@ -10,6 +10,7 @@ use Pandora\Mcp\Discovery;
 use Pandora\Mcp\McpServer;
 use Pandora\Mcp\McpTool;
 use Pandora\Mcp\McpToolApproval;
+use Pandora\Mcp\SchemaHash;
 use Pandora\Mcp\Transport\HttpTransport;
 use Pandora\Testing\FakeMcpServer;
 use Pandora\UI\Livewire\McpIndex;
@@ -213,14 +214,14 @@ it('approves a tool from the page that showed the diff', function (): void {
     Livewire::test(McpIndex::class)
         ->call('select', 'ledger')
         ->set('approveFor.'.$tool->getKey(), (string) $agent->getKey())
-        ->call('approve', (string) $tool->getKey())
+        ->call('approve', (string) $tool->getKey(), SchemaHash::ofTool($tool))
         ->assertSee('approved for [support]');
 
     /** @var McpToolApproval $approval */
     $approval = McpToolApproval::query()->whereNull('revoked_at')->firstOrFail();
 
-    // Of the hash that is there NOW, re-derived here rather than carried
-    // through the browser.
+    // Of the hash that is there NOW, re-derived here; the browser's copy can
+    // only refuse an approval (tests/Security/McpPageAccessTest.php).
     expect($approval->agent_id)->toBe((string) $agent->getKey())
         ->and($approval->approved_schema_hash)->toBe($tool->schema_hash)
         ->and(AuditLog::query()->where('action', 'mcp.tool_approved')->count())->toBe(1);
@@ -237,25 +238,28 @@ it('will not approve a tool for nobody', function (): void {
 
     Livewire::test(McpIndex::class)
         ->call('select', 'ledger')
-        ->call('approve', (string) $tool->getKey())
+        ->call('approve', (string) $tool->getKey(), SchemaHash::ofTool($tool))
         ->assertSee('Choose an agent');
 
     expect(McpToolApproval::query()->count())->toBe(0);
 });
 
 it('refuses to approve from the page without the ability', function (): void {
-    Gate::define('pandora.mcp.manage', static fn (): bool => false);
-
     $this->fake->offer('lookup_invoice');
     app(Discovery::class)->run($this->server);
 
     /** @var McpTool $tool */
     $tool = McpTool::query()->firstOrFail();
 
-    Livewire::test(McpIndex::class)
-        ->call('select', 'ledger')
-        ->call('approve', (string) $tool->getKey())
-        ->assertForbidden();
+    // From a page opened while the ability was held: without it the page
+    // itself refuses to mount.
+    $component = Livewire::test(McpIndex::class)->call('select', 'ledger');
+
+    Gate::define('pandora.mcp.manage', static fn (): bool => false);
+
+    $component->call('approve', (string) $tool->getKey(), SchemaHash::ofTool($tool))->assertForbidden();
+
+    expect(McpToolApproval::query()->count())->toBe(0);
 });
 
 it('revokes an approval from the page', function (): void {
@@ -298,9 +302,11 @@ it('reports an unreachable server rather than failing', function (): void {
 });
 
 it('refuses to discover or revoke without the ability', function (): void {
+    $component = Livewire::test(McpIndex::class)->call('select', 'ledger');
+
     Gate::define('pandora.mcp.manage', static fn (): bool => false);
 
-    Livewire::test(McpIndex::class)->call('select', 'ledger')->call('discover')->assertForbidden();
+    $component->call('discover')->assertForbidden();
 });
 
 it('requires pandora.access to open at all', function (): void {

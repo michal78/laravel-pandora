@@ -175,12 +175,14 @@ it('records a recount, because it moves the line a write is refused at', functio
 });
 
 it('refuses a forged recount from a user without the ability', function (): void {
+    // Opened while the ability was held, then withdrawn: without it the page
+    // itself refuses to mount (tests/Security/WorkspacesPageAccessTest.php),
+    // so this is the forged action from a page already open.
+    $component = Livewire::test(WorkspacesIndex::class)->call('select', 'scratch');
+
     Gate::define('pandora.workspaces.access', static fn (): bool => false);
 
-    Livewire::test(WorkspacesIndex::class)
-        ->call('select', 'scratch')
-        ->call('recount')
-        ->assertForbidden();
+    $component->call('recount')->assertForbidden();
 });
 
 it('does not show another tenant\'s workspace', function (): void {
