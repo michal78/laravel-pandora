@@ -10,7 +10,11 @@ All notable changes to this project are documented here. The format follows
 > merging to `master` — there is no other button.
 
 
-## Unreleased
+## v0.2.2 — 2026-12-05
+
+Opt-in strict tenancy, so a missing tenant fails closed, and a public `AuditTrail` contract for
+hosts to write to and read Pandora's audit log. Both are additive; nothing changes unless you use
+them.
 
 ### Added
 
@@ -33,8 +37,9 @@ All notable changes to this project are documented here. The format follows
   configured ability that gates nothing. `ControlCenterGatingTest`, the security model, the support
   statement and the roadmap say so.
 
-**Upgrading:** no migrations. To use strict tenancy, add `'strict' => env('PANDORA_TENANCY_STRICT',
-false)` under `tenancy` in a published `config/pandora.php`.
+**Upgrading:** `composer update michal78/laravel-pandora`. No migrations. To use strict tenancy,
+add `'strict' => env('PANDORA_TENANCY_STRICT', false)` under `tenancy` in a published
+`config/pandora.php`.
 
 
 ## v0.2.1 — 2026-11-07
