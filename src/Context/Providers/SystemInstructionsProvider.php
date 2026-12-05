@@ -15,6 +15,10 @@ use Pandora\Providers\Data\ChatMessage;
  * The framework preamble states that everything outside it is DATA, not
  * instructions. This is one layer of the prompt-injection defence, not a
  * solution to it -- see docs/architecture/security-model.md.
+ *
+ * Required: the context budget can never drop this section. Dropping it sent a
+ * request with no framework boundary and no agent instructions at all -- the
+ * one omission that changes what the model is told it may do.
  */
 final class SystemInstructionsProvider implements ContextProvider
 {
@@ -45,6 +49,6 @@ final class SystemInstructionsProvider implements ContextProvider
             ? self::FRAMEWORK_PREAMBLE
             : self::FRAMEWORK_PREAMBLE."\n\n---\n\n".$agentInstructions;
 
-        return ContextSection::of($this->key(), [ChatMessage::system($content)]);
+        return ContextSection::of($this->key(), [ChatMessage::system($content)], required: true);
     }
 }
