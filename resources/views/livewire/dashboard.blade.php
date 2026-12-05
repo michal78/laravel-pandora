@@ -86,10 +86,10 @@
                     <span class="pd-row-end pd-mono">{{ $defaultModel }}</span>
                 </div>
                 <div class="pd-row">
-                    <span class="pd-muted">Realtime</span>
+                    <span class="pd-muted">Updates</span>
                     <span class="pd-row-end">
-                        <x-pandora::badge :tone="$realtimeEnabled ? 'success' : 'muted'">
-                            {{ $realtimeEnabled ? 'Enabled' : 'Polling' }}
+                        <x-pandora::badge :tone="$liveUpdates ? 'success' : 'muted'">
+                            {{ $liveUpdates ? 'Live' : 'Polling' }}
                         </x-pandora::badge>
                     </span>
                 </div>

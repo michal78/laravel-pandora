@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Pandora\Console\Commands;
 
 use Illuminate\Console\Command;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Support\Facades\Schema;
 use Livewire\Livewire;
 use Pandora\Agents\AgentRegistry;
@@ -19,7 +18,7 @@ use Pandora\Providers\ProviderManager;
 use Pandora\Runs\Enums\RunState;
 use Pandora\Runs\Run;
 use Pandora\Runs\RunLock;
-use Pandora\Support\ConfigFlag;
+use Pandora\UI\LiveUpdates;
 
 final class StatusCommand extends Command
 {
@@ -45,22 +44,30 @@ final class StatusCommand extends Command
         $this->components->twoColumnDetail('<fg=gray>Version</>', app(Pandora::class)->version());
         $this->components->twoColumnDetail('<fg=gray>Default provider</>', (string) config('pandora.providers.default'));
         $this->components->twoColumnDetail('<fg=gray>Default model</>', (string) config('pandora.models.default'));
-        // Two separate facts, because the old single line conflated them. The
-        // packaged UI polls whatever this flag says -- its layout loads no Echo
-        // client -- so "Realtime enabled" told an operator their control
-        // center was live-streaming when it was not. The flag only decides
-        // whether events are BROADCAST, for a host that subscribes itself, and
-        // whether that reaches anyone depends on a broadcaster this command
-        // cannot see.
+        // Two separate facts. "Control center updates" is what the packaged
+        // UI actually does: it polls unless BOTH broadcasting is on and the
+        // host has named an Echo client for its layout (`ui.vite` or
+        // `ui.head_view`) -- a flag alone once made this read "enabled" for a
+        // UI that loaded no client and never streamed. Whether a broadcaster
+        // is really reachable is something this command cannot see, which is
+        // why the live mode still says it falls back to polling.
+        $pollMs = LiveUpdates::pollIntervalMs();
+
         $this->components->twoColumnDetail(
             '<fg=gray>Control center updates</>',
-            sprintf('polling every %d ms', (int) config('pandora.realtime.poll_interval_ms', 2500)),
+            match (true) {
+                LiveUpdates::enabled() => sprintf('live via broadcasting <fg=gray>(polling fallback every %d ms)</>', $pollMs),
+                LiveUpdates::clientConfigured() => sprintf('polling every %d ms <fg=gray>(Echo client configured, but broadcasting is off)</>', $pollMs),
+                default => sprintf('polling every %d ms <fg=gray>(set pandora.ui.vite to go live)</>', $pollMs),
+            },
         );
         $this->components->twoColumnDetail(
             '<fg=gray>Broadcast events</>',
-            ConfigFlag::enabled(app(ConfigRepository::class), 'pandora.realtime.enabled', true)
-                ? 'emitted <fg=gray>(for a host frontend with its own Echo client)</>'
-                : '<fg=gray>off</>',
+            match (true) {
+                ! LiveUpdates::broadcasting() => '<fg=gray>off</>',
+                LiveUpdates::clientConfigured() => 'emitted <fg=gray>(for the control center and any host frontend)</>',
+                default => 'emitted <fg=gray>(for a host frontend with its own Echo client)</>',
+            },
         );
         // Three states, not two. The config flag says whether the control
         // center is WANTED; `Livewire` says whether it can exist. The provider

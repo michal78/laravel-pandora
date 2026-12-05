@@ -9,12 +9,12 @@ use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Collection;
 use Livewire\Attributes\Locked;
-use Livewire\Attributes\On;
 use Livewire\Component;
 use Livewire\WithPagination;
 use Pandora\Runs\Run;
 use Pandora\Runs\RunCanceller;
 use Pandora\Runs\RunStep;
+use Pandora\UI\LiveUpdates;
 use Pandora\UI\PandoraGate;
 use Pandora\UI\RunAccess;
 
@@ -110,7 +110,24 @@ final class RunDetail extends Component
         $this->wasResolved = false;
     }
 
-    #[On('echo-private:pandora.run.{runId},.pandora.run.status_changed')]
+    /**
+     * Built here rather than in an #[On] attribute so the channel follows
+     * `realtime.channel_prefix`; and empty unless live updates are on, so a
+     * page with no Echo client does not ask Livewire to subscribe with one.
+     *
+     * @return array<string, string>
+     */
+    protected function getListeners(): array
+    {
+        if (! LiveUpdates::enabled() || $this->runId === '') {
+            return [];
+        }
+
+        return [
+            'echo-private:'.LiveUpdates::channel('run', $this->runId).',.pandora.run.status_changed' => 'onStatusChanged',
+        ];
+    }
+
     public function onStatusChanged(): void
     {
         // Re-render; state is re-read from the database.
@@ -140,7 +157,8 @@ final class RunDetail extends Component
             'canViewTrace' => $canViewTrace,
             'canViewToolIo' => PandoraGate::allows('tools.io.view'),
             'canCancel' => $run !== null && RunAccess::canCancel($run),
-            'pollIntervalMs' => (int) config('pandora.realtime.poll_interval_ms', 2500),
+            'pollIntervalMs' => LiveUpdates::pollIntervalMs(),
+            'liveUpdates' => LiveUpdates::enabled(),
         ])->layout('pandora::layouts.app', ['title' => 'Run detail']);
     }
 

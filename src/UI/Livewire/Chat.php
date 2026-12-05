@@ -30,6 +30,7 @@ use Pandora\Runs\Enums\TriggerType;
 use Pandora\Runs\Run;
 use Pandora\Runs\RunCanceller;
 use Pandora\Tools\ToolExecution;
+use Pandora\UI\LiveUpdates;
 use Pandora\UI\PandoraGate;
 
 /**
@@ -419,16 +420,16 @@ final class Chat extends Component
     // ------------------------------------------------------------ realtime
 
     /**
-     * Any broadcast simply triggers a re-render, which re-reads the database.
+     * A broadcast that changes what the thread shows -- a message created or
+     * completed, a run changing state -- re-renders it from the database.
      *
-     * Deliberately not merging delta payloads into component state: the
-     * database is authoritative, and a re-read cannot drift from it. A gap in
-     * the delta sequence therefore needs no repair logic at all.
+     * Subscribed by ConversationListener, a child keyed by conversation, not
+     * here: Livewire only registers Echo listeners when a component mounts,
+     * and this one changes conversation without remounting. Streamed deltas
+     * never come here at all -- the browser appends them to the bubble (see
+     * the chat view), so a streaming answer costs no request per delta.
      */
-    #[On('echo-private:pandora.conversation.{conversationId},.pandora.assistant.delta')]
-    #[On('echo-private:pandora.conversation.{conversationId},.pandora.assistant.completed')]
-    #[On('echo-private:pandora.conversation.{conversationId},.pandora.message.created')]
-    #[On('echo-private:pandora.conversation.{conversationId},.pandora.run.status_changed')]
+    #[On('pandora-conversation-updated')]
     public function onRealtimeUpdate(): void
     {
         $this->refreshAwaiting();
@@ -561,8 +562,12 @@ final class Chat extends Component
             'canResolveApprovals' => PandoraGate::allows('approvals.resolve'),
             'canViewToolIo' => PandoraGate::allows('tools.io.view'),
             'run' => $this->activeRun(),
-            'pollIntervalMs' => (int) config('pandora.realtime.poll_interval_ms', 2500),
-            'realtimeEnabled' => (bool) config('pandora.realtime.enabled', true),
+            'pollIntervalMs' => LiveUpdates::pollIntervalMs(),
+            'realtimeEnabled' => LiveUpdates::broadcasting(),
+            'liveUpdates' => LiveUpdates::enabled(),
+            'conversationChannel' => $conversation === null
+                ? ''
+                : LiveUpdates::channel('conversation', (string) $conversation->getKey()),
         ])->layout('pandora::layouts.app', ['title' => $conversation?->title ?? 'Chat']);
     }
 }

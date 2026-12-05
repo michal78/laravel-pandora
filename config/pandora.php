@@ -59,6 +59,20 @@ return [
         'enabled' => env('PANDORA_UI_ENABLED', true),
         'brand' => env('PANDORA_UI_BRAND', 'Pandora'),
         'theme' => env('PANDORA_UI_THEME', 'system'), // light | dark | system
+
+        // Live updates. The control center ships no JavaScript build, so to
+        // update over Reverb (or any Echo broadcaster) it loads YOUR Echo
+        // client: name the Vite entry point that defines `window.Echo` --
+        // `php artisan install:broadcasting` creates `resources/js/echo.js`,
+        // which must also be in your vite.config.js inputs. Comma-separate
+        // several. Unset, every page polls (`realtime.poll_interval_ms`).
+        'vite' => env('PANDORA_UI_VITE'),
+        'vite_build_directory' => env('PANDORA_UI_VITE_BUILD_DIRECTORY'), // null = Vite's default, 'build'
+
+        // Not on Vite: a view rendered in the layout's <head> that loads Echo
+        // and sets `window.Echo` (e.g. 'partials.echo'). Either setting turns
+        // live updates on; with neither, the control center polls.
+        'head_view' => env('PANDORA_UI_HEAD_VIEW'),
     ],
 
     /*

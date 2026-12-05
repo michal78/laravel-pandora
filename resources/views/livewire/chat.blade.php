@@ -2,14 +2,31 @@
     Chat.
 
     Rendered entirely from the database. Broadcasts trigger a re-render; they
-    never carry state this view depends on. A poll is wired as a safety net and
-    becomes the sole update mechanism when Reverb is disabled — in both cases
-    the output is identical, because the source of truth is the same.
+    never carry state this view depends on. Streamed deltas are the one
+    exception to "re-render": the browser appends them to the streaming bubble
+    itself (script below), and the completed event re-renders the final text
+    from the database.
+
+    With live updates off (no Echo client configured, or broadcasting off) the
+    page polls with wire:poll, as it always has. With them on, the layout's
+    fallback timer polls only while Echo is not connected, plus a slow safety
+    net -- the data-pd-live-poll attribute. Either way the output is the same,
+    because the source of truth is the same.
 --}}
 <div class="pd-chat"
+     data-pd-conversation-channel="{{ $liveUpdates ? $conversationChannel : '' }}"
      @if ($run && ! $run->state->isTerminal())
-         wire:poll.{{ $pollIntervalMs }}ms="poll"
+         @if ($liveUpdates)
+             data-pd-live-poll="{{ $pollIntervalMs }}" data-pd-live-poll-method="poll"
+         @else
+             wire:poll.{{ $pollIntervalMs }}ms="poll"
+         @endif
      @endif>
+
+    @if ($liveUpdates && $conversationId !== '')
+        <livewire:pandora.conversation-listener :conversation-id="$conversationId"
+                                                wire:key="pd-listener-{{ $conversationId }}" />
+    @endif
 
     {{-- Conversations --}}
     <div class="pd-card pd-chat-aside">
@@ -146,12 +163,18 @@
                      approval it never fills, so the blank sits there for as
                      long as the approval is pending. The run status and the
                      tool and approval cards already say what is happening. --}}
-                @if (! $isUser && ! $isError && trim((string) $message->content) === '')
+                {{-- With live updates, a STREAMING empty message is rendered
+                     hidden, so the browser has a bubble to append deltas to;
+                     it unhides on the first one. --}}
+                @php($isEmpty = ! $isUser && ! $isError && trim((string) $message->content) === '')
+                @if ($isEmpty && ! ($liveUpdates && $message->isStreaming()))
                     @continue
                 @endif
 
                 <div class="pd-msg {{ $isUser ? 'pd-msg-user' : '' }} {{ $isError ? 'pd-msg-error' : '' }}"
-                     wire:key="msg-{{ $message->getKey() }}">
+                     wire:key="msg-{{ $message->getKey() }}"
+                     @if ($message->isStreaming()) data-pd-stream-message="{{ $message->getKey() }}" @endif
+                     @if ($isEmpty) hidden @endif>
                     <div class="pd-msg-avatar" aria-hidden="true">
                         @if ($isUser)
                             You
@@ -162,7 +185,12 @@
 
                     <div class="pd-msg-body">
                         {{-- Model output is untrusted content: escaped, never injected as HTML. --}}
-                        <div class="pd-msg-content">{{ $message->content }}@if ($message->isStreaming())<span class="pd-cursor"></span>@endif</div>
+                        @if ($message->isStreaming())
+                            {{-- Live deltas are written into the span with textContent, never as HTML. --}}
+                            <div class="pd-msg-content"><span data-pd-stream-text="{{ $message->getKey() }}">{{ $message->content }}</span><span class="pd-cursor"></span></div>
+                        @else
+                            <div class="pd-msg-content">{{ $message->content }}</div>
+                        @endif
                     </div>
                 </div>
             @empty
@@ -249,10 +277,12 @@
                 @if ($agents->isEmpty())
                     No agents are registered. Register an <code>AgentDefinition</code> in
                     <code>config/pandora.php</code> to get started.
+                @elseif ($liveUpdates)
+                    Enter to send. Runs execute on a queue worker and stream back live.
                 @elseif (! $realtimeEnabled)
                     Realtime is disabled — updates arrive by polling every {{ $pollIntervalMs / 1000 }}s.
                 @else
-                    Enter to send. Runs execute on a queue worker and stream back live.
+                    Enter to send. Runs execute on a queue worker; updates arrive by polling every {{ $pollIntervalMs / 1000 }}s.
                 @endif
             </p>
         </div>
@@ -273,3 +303,151 @@
     })();
 </script>
 @endpush
+
+@if ($liveUpdates)
+@push('scripts')
+<script data-pd-chat-stream>
+    // Live deltas. Appends streamed text to the streaming bubble in the
+    // browser, so the server is not asked to re-render per delta. Nothing here
+    // is a source of truth: the completed event re-renders the final message
+    // from the database, and a gap in a message's sequence (a reload
+    // mid-stream, a dropped frame) abandons the local copy and re-reads the
+    // database instead of trying to repair it. See realtime-model.md, 5 and 6.
+    (function () {
+        // `wire:navigate` re-runs body scripts; one instance is enough.
+        if (window.PandoraChatStream) {
+            window.PandoraChatStream.sync();
+            return;
+        }
+
+        const buffers = new Map();  // message id -> { sequence, text }
+        const gapped = new Set();   // message ids whose stream was joined late
+        let subscription = null;    // { name, channel }
+        let lastGapRefresh = 0;
+
+        const root = () => document.querySelector('[data-pd-conversation-channel]');
+
+        const wire = () => {
+            const host = root()?.closest('[wire\\:id]');
+
+            return host && window.Livewire ? window.Livewire.find(host.getAttribute('wire:id')) : null;
+        };
+
+        const byId = (attribute, id) => document.querySelector('[' + attribute + '="' + CSS.escape(id) + '"]');
+
+        const paint = (id) => {
+            const buffer = buffers.get(id);
+            const text = byId('data-pd-stream-text', id);
+
+            if (!buffer || !text) return;
+
+            // textContent: model output is untrusted and never parsed as HTML.
+            text.textContent = buffer.text;
+            byId('data-pd-stream-message', id)?.removeAttribute('hidden');
+        };
+
+        const refreshForGap = () => {
+            if (Date.now() - lastGapRefresh < {{ max(500, (int) $pollIntervalMs) }}) return;
+
+            lastGapRefresh = Date.now();
+            wire()?.$call('poll');
+        };
+
+        const onDelta = (payload) => {
+            const data = payload && payload.version === 1 ? payload.data : null;
+
+            if (!data || typeof data.message_id !== 'string' || typeof data.delta !== 'string') return;
+
+            const id = data.message_id;
+
+            if (gapped.has(id)) {
+                refreshForGap();
+
+                return;
+            }
+
+            const buffer = buffers.get(id);
+
+            if (data.sequence !== (buffer ? buffer.sequence + 1 : 1)) {
+                buffers.delete(id);
+                gapped.add(id);
+                refreshForGap();
+
+                return;
+            }
+
+            buffers.set(id, { sequence: data.sequence, text: (buffer ? buffer.text : '') + data.delta });
+            paint(id);
+        };
+
+        const onCompleted = (payload) => {
+            const id = payload && payload.data ? payload.data.message_id : null;
+
+            // Dropped before the re-render the same event triggers, so the
+            // final text comes from the database, not from this copy.
+            buffers.delete(id);
+            gapped.delete(id);
+        };
+
+        const sync = () => {
+            const name = root()?.dataset.pdConversationChannel || '';
+
+            if (subscription && subscription.name === name) return;
+
+            if (subscription) {
+                subscription.channel.stopListening('.pandora.assistant.delta', onDelta);
+                subscription.channel.stopListening('.pandora.assistant.completed', onCompleted);
+                subscription = null;
+            }
+
+            if (name === '' || !window.Echo) return;
+
+            // The same channel object Livewire's listeners use: Echo
+            // subscribes once however many listen.
+            const channel = window.Echo.private(name);
+            channel.listen('.pandora.assistant.delta', onDelta);
+            channel.listen('.pandora.assistant.completed', onCompleted);
+            subscription = { name, channel };
+        };
+
+        const install = () => {
+            if (!window.Livewire) return;
+
+            // A re-render must not put the server's text back over what the
+            // stream has already shown; the completed event ends this.
+            window.Livewire.hook('morph.updating', ({ el, toEl }) => {
+                const id = el.dataset ? el.dataset.pdStreamText : undefined;
+
+                if (id && buffers.has(id) && toEl.dataset && toEl.dataset.pdStreamText === id) {
+                    toEl.textContent = buffers.get(id).text;
+                }
+
+                const bubble = el.dataset ? el.dataset.pdStreamMessage : undefined;
+
+                if (bubble && buffers.has(bubble) && buffers.get(bubble).text !== '') {
+                    toEl.removeAttribute('hidden');
+                }
+            });
+
+            window.Livewire.hook('morphed', () => {
+                sync();
+                buffers.forEach((buffer, id) => paint(id));
+            });
+
+            sync();
+        };
+
+        window.PandoraChatStream = { sync };
+
+        // Echo is usually a deferred module script, so it may not exist yet.
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', install);
+        } else {
+            install();
+        }
+
+        document.addEventListener('livewire:navigated', sync);
+    })();
+</script>
+@endpush
+@endif

@@ -1,6 +1,12 @@
 <div class="pd-stack"
      @if ($run && ! $run->state->isTerminal())
-         wire:poll.{{ $pollIntervalMs }}ms
+         {{-- Live: the run channel re-renders this page, and the layout's
+              fallback polls only while Echo is not connected. --}}
+         @if ($liveUpdates)
+             data-pd-live-poll="{{ $pollIntervalMs }}"
+         @else
+             wire:poll.{{ $pollIntervalMs }}ms
+         @endif
      @endif>
 
     @if (! $run)
