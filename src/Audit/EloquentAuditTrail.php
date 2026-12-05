@@ -46,7 +46,10 @@ final class EloquentAuditTrail implements AuditTrail
         $page = max(1, $page);
 
         /** @var Builder<AuditLog> $builder */
-        $builder = AuditLog::query();
+        $builder = AuditLog::query()->where(
+            'tenant_id',
+            app(\Pandora\Core\Tenancy\TenantManager::class)->currentId(),
+        );
         $this->filter($builder, $query);
 
         $total = (clone $builder)->count();
