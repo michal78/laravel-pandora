@@ -6,6 +6,7 @@ namespace Pandora\Workspaces;
 
 use Pandora\Core\Tenancy\TenantManager;
 use Pandora\Exceptions\WorkspaceDenied;
+use Pandora\Workspaces\Storage\StorageFactory;
 
 /**
  * The roots a workspace may be created under, and the only way to compose one.
@@ -175,14 +176,15 @@ final readonly class WorkspaceRoots
     /**
      * Decided by the disk's driver, never by its name -- the same rule
      * `StorageFactory` uses, and for the same reason: a host is free to call
-     * its bucket `local`.
+     * its bucket `local`. A root naming a disk with no configured driver is
+     * refused rather than assumed local: composing a filesystem path for a
+     * misspelled bucket would create the workspace on this container.
+     *
+     * @throws WorkspaceDenied
      */
     private function isLocal(Root $root): bool
     {
-        /** @var string|null $driver */
-        $driver = config("filesystems.disks.{$root->disk}.driver");
-
-        return $driver === null || $driver === 'local';
+        return StorageFactory::isLocalDisk($root->disk);
     }
 
     /**
