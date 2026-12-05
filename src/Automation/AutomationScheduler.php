@@ -11,6 +11,7 @@ use Illuminate\Support\Carbon;
 use Pandora\Automation\Enums\MisfirePolicy;
 use Pandora\Automation\Schedule\NextRun;
 use Pandora\Jobs\RunAutomation;
+use Pandora\Support\ConfigFlag;
 
 /**
  * The one thing a clock talks to.
@@ -50,7 +51,7 @@ final class AutomationScheduler
      */
     public function tick(?CarbonInterface $now = null): array
     {
-        if ($this->config->get('pandora.automation.enabled', true) !== true) {
+        if (! ConfigFlag::enabled($this->config, 'pandora.automation.enabled', true)) {
             return [];
         }
 

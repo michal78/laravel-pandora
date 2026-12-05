@@ -66,6 +66,28 @@ it('does nothing at all when automation is disabled for the deployment', functio
     Bus::assertNothingDispatched();
 });
 
+it('reads the deployment switch the way an env file spells it', function (): void {
+    // `env()` leaves `1` and `on` as strings. The switch used to be compared
+    // with `!== true`, so PANDORA_AUTOMATION_ENABLED=1 turned automation OFF.
+    Bus::fake();
+
+    foreach (['1', 'on', 'true', 1] as $i => $value) {
+        config()->set('pandora.automation.enabled', $value);
+
+        AutomationFactory::due(['slug' => "on-{$i}"]);
+
+        expect($this->scheduler->tick())->toHaveCount(1);
+    }
+
+    foreach (['0', 'off', 'false', 0] as $i => $value) {
+        config()->set('pandora.automation.enabled', $value);
+
+        AutomationFactory::due(['slug' => "off-{$i}"]);
+
+        expect($this->scheduler->tick())->toBe([]);
+    }
+});
+
 // ---------------------------------------------------------------- criterion 5
 
 it('produces exactly one run when two schedulers fire simultaneously', function (): void {

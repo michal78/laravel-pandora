@@ -10,6 +10,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Pandora\Audit\AuditLogger;
 use Pandora\Providers\Data\ProviderHealth;
+use Pandora\Support\ConfigFlag;
 
 /**
  * What the router, the Providers page and `pandora:status` all read.
@@ -118,7 +119,7 @@ final class ProviderHealthMonitor
      */
     public function isUsable(string $providerKey): bool
     {
-        if ($this->config->get('pandora.providers.health.enabled', true) !== true) {
+        if (! ConfigFlag::enabled($this->config, 'pandora.providers.health.enabled', true)) {
             return true;
         }
 

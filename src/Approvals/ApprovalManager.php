@@ -15,6 +15,7 @@ use Pandora\Exceptions\ApprovalNotPending;
 use Pandora\Exceptions\AuthorizationDenied;
 use Pandora\Jobs\ResumeApprovedRun;
 use Pandora\Runs\Run;
+use Pandora\Support\ConfigFlag;
 use Pandora\Tools\Enums\ToolExecutionStatus;
 use Pandora\Tools\ToolDecision;
 use Pandora\Tools\ToolExecution;
@@ -172,7 +173,7 @@ final class ApprovalManager
             return $forRun;
         }
 
-        if ($this->config->get('pandora.approvals.allow_remembered', true) !== true || $actor === null) {
+        if (! ConfigFlag::enabled($this->config, 'pandora.approvals.allow_remembered', true) || $actor === null) {
             return null;
         }
 
