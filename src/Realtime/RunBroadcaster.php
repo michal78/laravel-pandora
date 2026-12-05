@@ -94,7 +94,9 @@ final class RunBroadcaster
 
     public function messageCompleted(Run $run, Message $message, bool $failed = false): void
     {
-        if ($run->conversation_id === null) {
+        $conversationId = $run->conversation_id;
+
+        if ($conversationId === null) {
             return;
         }
 
@@ -107,8 +109,8 @@ final class RunBroadcaster
         unset($this->deltaSequences[$messageId], $this->heldText[$messageId]);
 
         $this->events->dispatch(new AssistantMessageCompleted(
-            conversationId: $run->conversation_id,
-            messageId: (string) $message->getKey(),
+            conversationId: $conversationId,
+            messageId: $messageId,
             runId: (string) $run->getKey(),
             failed: $failed,
             correlationId: $run->correlation_id,

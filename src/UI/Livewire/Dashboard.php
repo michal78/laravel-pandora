@@ -11,6 +11,7 @@ use Pandora\Conversations\Conversation;
 use Pandora\Pandora;
 use Pandora\Runs\Enums\RunState;
 use Pandora\Runs\Run;
+use Pandora\UI\LiveUpdates;
 use Pandora\UI\PandoraGate;
 
 /**
@@ -49,7 +50,7 @@ final class Dashboard extends Component
                 ->orderByDesc('last_activity_at')
                 ->limit(8)
                 ->get(),
-            'realtimeEnabled' => (bool) config('pandora.realtime.enabled', true),
+            'liveUpdates' => LiveUpdates::enabled(),
             'defaultProvider' => (string) config('pandora.providers.default'),
             'defaultModel' => (string) config('pandora.models.default'),
         ])->layout('pandora::layouts.app', ['title' => 'Dashboard']);

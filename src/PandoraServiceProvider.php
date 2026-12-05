@@ -121,6 +121,7 @@ use Pandora\UI\Livewire\ApprovalsIndex;
 use Pandora\UI\Livewire\ChannelLink;
 use Pandora\UI\Livewire\ChannelsIndex;
 use Pandora\UI\Livewire\Chat;
+use Pandora\UI\Livewire\ConversationListener;
 use Pandora\UI\Livewire\Dashboard;
 use Pandora\UI\Livewire\ExtensionsIndex;
 use Pandora\UI\Livewire\McpIndex;
@@ -1089,6 +1090,7 @@ final class PandoraServiceProvider extends ServiceProvider
     private function registerLivewireComponents(): void
     {
         Livewire::component('pandora.chat', Chat::class);
+        Livewire::component('pandora.conversation-listener', ConversationListener::class);
         Livewire::component('pandora.dashboard', Dashboard::class);
         Livewire::component('pandora.run-detail', RunDetail::class);
         Livewire::component('pandora.runs-index', RunsIndex::class);

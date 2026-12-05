@@ -230,16 +230,20 @@ final class InstallCommand extends Command
              Without it no /pandora route is registered at all, so the page 404s rather
              than erroring. `php artisan pandora:status` reports which of the two you have.
 
-          <options=bold>3. Realtime broadcasts (optional, for your own frontend)</>
-             The packaged control center POLLS the database every few seconds
-             (`pandora.realtime.poll_interval_ms`); it loads no Echo client, so it shows the
-             same thing with or without a broadcaster.
+          <options=bold>3. Live updates (optional; the control center polls without them)</>
+             Out of the box the control center POLLS the database every few seconds
+             (`pandora.realtime.poll_interval_ms`) and shows the same thing with or
+             without a broadcaster. To make it update live over Reverb (or Pusher, Ably
+             ...), set up broadcasting and Echo in your app, then point Pandora at the
+             Vite entry that defines `window.Echo`:
 
-             With PANDORA_REALTIME_ENABLED on (the default), Pandora also broadcasts run,
-             tool-call and approval events on private channels, for a host application that
-             wires Laravel Echo into its own pages. To receive them, configure a broadcaster
-             (Reverb, Pusher, Ably ...) and Echo in your app. Set PANDORA_REALTIME_ENABLED=false
-             if nothing subscribes.
+               php artisan install:broadcasting
+               PANDORA_UI_VITE=resources/js/echo.js    (also listed in vite.config.js inputs)
+
+             Streamed answers then append as they arrive and polling becomes a fallback for
+             when Echo is disconnected. Not on Vite? Set PANDORA_UI_HEAD_VIEW to a view that
+             loads Echo instead. PANDORA_REALTIME_ENABLED=false turns broadcasting off, and
+             every page polls. `php artisan pandora:status` reports which mode is active.
 
           <options=bold>4. Scheduler (needed for automations)</>
              Automations are driven by Laravel's scheduler.
