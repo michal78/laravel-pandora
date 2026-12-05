@@ -468,8 +468,8 @@ Any estimate for the remaining work breaks here first if it breaks anywhere.
 **Criterion 33 already has its queue.** Three disclosures must be named in the support statement:
 
 - Phase 8 §5 — two identities interleaving on one channel account, ⚠ known untested
-- `pandora.audit.view` and `pandora.tools.manage` — configured abilities that gate nothing, because
-  the audit page and tool management do not exist (T13)
+- `pandora.tools.manage` — a configured ability that gates nothing, because tool management does
+  not exist (T13). (`pandora.audit.view` now gates `AuditTrail::paginate()`.)
 - The cross-process cache lock — `CACHE_STORE=array` is per-process, so only `RunLock`'s database
   lease is under test; a host on Redis has a real cache lock in front of it that nothing asserts
 

@@ -106,25 +106,16 @@ it('consults every ability it advertises, or names the exception', function (): 
         }
     }
 
-    // TWO of the twenty are wired to nothing, for the same reason: the ability
-    // was declared for a surface that was never built.
+    // ONE of the twenty is wired to nothing: `tools.manage`. The Tools page is
+    // read-only; its only action, `toggle()`, expands a row, so there is
+    // nothing to manage. It exposes nothing, and is listed rather than
+    // deleted because removing a published key breaks a host that references
+    // it. It is listed rather than ignored so the NEXT unused ability cannot
+    // hide behind it. It belongs in the v1.0 support statement (criterion 33).
     //
-    //   - `audit.view` -- there is no audit PAGE. Phase 6 closed "no audit
-    //     page" as an open decision and the ability was left pointing at it.
-    //   - `tools.manage` -- the Tools page is read-only. Its only action,
-    //     `toggle()`, expands a row; there is nothing to manage.
-    //
-    // Neither exposes anything: no audit record reaches any view, and no tool
-    // can be altered from the UI at all. These are promises with nothing behind
-    // them rather than holes. An operator granting or withholding either sees
-    // no difference, which they cannot discover from outside.
-    //
-    // Listed here rather than deleted from the config, because removing a
-    // published key breaks a host that references it -- and listed rather than
-    // ignored, because the NEXT unused ability must not be able to hide behind
-    // these two. Both belong in the v1.0 support statement (criterion 33).
+    // `audit.view` used to be the second. It now gates AuditTrail::paginate().
     expect($unused)->toBe(
-        ['tools.manage', 'audit.view'],
+        ['tools.manage'],
         'abilities declared but never consulted: '.implode(', ', $unused),
     );
 });
