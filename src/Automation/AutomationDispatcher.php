@@ -10,20 +10,28 @@ use Pandora\Agents\Agent;
 use Pandora\Agents\AgentRunner;
 use Pandora\Audit\AuditLogger;
 use Pandora\Automation\Enums\ConcurrencyPolicy;
+use Pandora\Automation\Enums\DisabledBy;
 use Pandora\Automation\Enums\OccurrenceStatus;
 use Pandora\Core\Tenancy\TenantManager;
 use Pandora\Exceptions\AutomationRefused;
+use Pandora\Exceptions\PandoraException;
 use Pandora\Runs\Enums\RunState;
 use Pandora\Runs\Run;
 use Pandora\Runs\RunCanceller;
 use Pandora\Support\Concerns\DetectsUniqueViolations;
+use Pandora\Support\Redactor;
+use Psr\Log\LoggerInterface;
 
 /**
  * Turns one occurrence of an automation into at most one run.
  *
  * The sequence is fixed and each step is cheaper than the next:
  *
- *   claim  →  agent  →  condition  →  concurrency  →  autonomy  →  run
+ *   claim  →  agent  →  condition  →  concurrency  →  autonomy  →  supersede  →  run
+ *
+ * `cancel_previous` supersedes the live run only after the autonomy budget has
+ * agreed to a replacement. Cancelling first meant an exhausted budget left the
+ * automation with neither the old run nor a new one.
  *
  * **The claim is an INSERT, and it is the whole concurrency story.** The
  * occurrence's idempotency key is derived deterministically from the
@@ -39,6 +47,12 @@ use Pandora\Support\Concerns\DetectsUniqueViolations;
  * Every refusal after a successful claim UPDATES the claimed row rather than
  * deleting it, so the history distinguishes "never fired" from "fired and
  * declined". A silence looks identical to a scheduler that died last Tuesday.
+ *
+ * A dispatch that FAILS -- anything thrown after the claim that is not a
+ * refusal -- marks the row `failed`, counts against the retry policy and is
+ * rethrown so the queue retries it. A retry may re-claim a `failed` row (and
+ * only a failed one) with a conditional update, so retries do real work
+ * instead of bouncing off their own unique key.
  */
 final class AutomationDispatcher
 {
@@ -51,6 +65,8 @@ final class AutomationDispatcher
         private readonly AuditLogger $audit,
         private readonly TenantManager $tenants,
         private readonly RunCanceller $canceller,
+        private readonly LoggerInterface $logger,
+        private readonly Redactor $redactor,
     ) {}
 
     /**
@@ -71,7 +87,7 @@ final class AutomationDispatcher
     ): ?AutomationRun {
         $key = $idempotencyKey ?? AutomationRun::keyFor((string) $automation->getKey(), $occurrence);
 
-        $claim = $this->claim($automation, $occurrence, $key);
+        [$claim, $retry] = $this->claim($automation, $occurrence, $key);
 
         if ($claim === null) {
             return null;
@@ -81,12 +97,20 @@ final class AutomationDispatcher
             $agent = $this->agentFor($automation);
 
             $this->assertConditionHolds($automation);
-            $this->assertNotAlreadyRunning($automation);
+            $live = $this->liveRunsAllowedToContinue($automation);
             $this->autonomy->assert($automation);
+            $this->supersede($live);
 
             $run = $this->createRun($automation, $agent, $key, $payload, $synchronous);
         } catch (AutomationRefused $e) {
             return $this->refuse($automation, $claim, $e);
+        } catch (\Throwable $e) {
+            // Not a refusal: the dispatch itself broke. Classified, logged,
+            // recorded on the claim and counted -- then rethrown, so the queue
+            // still sees a failed job and retries it.
+            $this->fail($automation, $claim, $key, $e, countsAsNewFailure: ! $retry);
+
+            throw $e;
         }
 
         $claim->forceFill([
@@ -122,8 +146,14 @@ final class AutomationDispatcher
      * A unique-constraint violation is the expected, healthy outcome under
      * concurrency, so it is caught here rather than allowed to fail a job.
      * Any other query error is a real problem and is left to propagate.
+     *
+     * The one exception is a claim whose dispatch FAILED: that is a retry of
+     * our own occurrence, and it re-claims the row with a conditional update
+     * so exactly one retrier wins. Every other status is final.
+     *
+     * @return array{0: AutomationRun|null, 1: bool} the claim, and whether it is a retry
      */
-    private function claim(Automation $automation, CarbonInterface $occurrence, string $key): ?AutomationRun
+    private function claim(Automation $automation, CarbonInterface $occurrence, string $key): array
     {
         try {
             /** @var AutomationRun $claim */
@@ -135,14 +165,33 @@ final class AutomationDispatcher
                 'idempotency_key' => $key,
             ]);
 
-            return $claim;
+            return [$claim, false];
         } catch (QueryException $e) {
-            if ($this->isUniqueViolation($e)) {
-                return null;
+            if (! $this->isUniqueViolation($e)) {
+                throw $e;
             }
-
-            throw $e;
         }
+
+        $reclaimed = AutomationRun::query()
+            ->where('automation_id', $automation->getKey())
+            ->where('idempotency_key', $key)
+            ->where('status', OccurrenceStatus::Failed->value)
+            ->update([
+                'status' => OccurrenceStatus::Claimed->value,
+                'updated_at' => now(),
+            ]);
+
+        if ($reclaimed !== 1) {
+            return [null, false];
+        }
+
+        /** @var AutomationRun $claim */
+        $claim = AutomationRun::query()
+            ->where('automation_id', $automation->getKey())
+            ->where('idempotency_key', $key)
+            ->firstOrFail();
+
+        return [$claim, true];
     }
 
     private function agentFor(Automation $automation): Agent
@@ -176,29 +225,45 @@ final class AutomationDispatcher
      * The concurrency policy, applied to runs this automation actually
      * started -- not to the agent's runs generally. An automation that shares
      * an agent with the chat page must not be blocked by somebody typing.
+     *
+     * Returns the live runs `cancel_previous` will supersede, WITHOUT
+     * cancelling them: that waits until every remaining check has passed.
+     *
+     * @return list<Run>
      */
-    private function assertNotAlreadyRunning(Automation $automation): void
+    private function liveRunsAllowedToContinue(Automation $automation): array
     {
         if ($automation->concurrency_policy === ConcurrencyPolicy::Allow) {
-            return;
+            return [];
         }
 
+        /** @var list<Run> $live */
         $live = Run::query()
             ->where('automation_id', $automation->getKey())
             ->whereIn('state', RunState::liveStates())
-            ->get();
+            ->get()
+            ->all();
 
-        if ($live->isEmpty()) {
-            return;
+        if ($live === []) {
+            return [];
         }
 
         if ($automation->concurrency_policy === ConcurrencyPolicy::Skip) {
             throw AutomationRefused::alreadyRunning($automation->slug);
         }
 
-        // CancelPrevious: only the latest occurrence matters. Cancellation is
-        // requested, not forced -- in-flight tool calls still finish, because
-        // killing one mid-write is worse than letting it complete.
+        return $live;
+    }
+
+    /**
+     * CancelPrevious: only the latest occurrence matters. Cancellation is
+     * requested, not forced -- in-flight tool calls still finish, because
+     * killing one mid-write is worse than letting it complete.
+     *
+     * @param list<Run> $live
+     */
+    private function supersede(array $live): void
+    {
         foreach ($live as $run) {
             $this->canceller->cancel($run, 'Superseded by a later occurrence of this automation.');
         }
@@ -220,6 +285,11 @@ final class AutomationDispatcher
             // allowed. An automation is not a person.
             ->asSystem('automation:'.$automation->slug)
             ->triggeredBy($automation->runTrigger())
+            // On the row from the INSERT. Stamping it after dispatch() let a
+            // synchronous run execute its whole tool loop with no autonomy
+            // level -- i.e. as an interactive run, unclamped -- and hid it
+            // from the concurrency check above while it did.
+            ->autonomous($automation->effectiveAutonomy($agent), (string) $automation->getKey())
             ->idempotencyKey($key)
             ->withContext(array_merge(
                 $automation->context ?? [],
@@ -227,20 +297,83 @@ final class AutomationDispatcher
                 ['automation' => ['slug' => $automation->slug, 'name' => $automation->name]],
             ));
 
-        $run = $synchronous
+        return $synchronous
             ? $pending->run($automation->instruction())
             : $pending->dispatch($automation->instruction());
+    }
 
-        // Stamped after creation rather than threaded through PendingAgentRun:
-        // these two columns exist for THIS phase, and adding two automation
-        // concepts to the general run builder would put them in front of every
-        // caller that has nothing to do with automation.
-        $run->forceFill([
+    /**
+     * Record a dispatch that broke, and count it.
+     *
+     * Classified the way `RunFailer` classifies: a PandoraException carries a
+     * stable code and is expected; anything else is unclassified, logged in
+     * full (redacted) at error, and is the one an operator most needs to see.
+     *
+     * Only the first failure of an occurrence counts against the retry policy.
+     * The queue retries one occurrence several times, and counting each
+     * attempt would let one transient outage disable a healthy automation.
+     */
+    private function fail(
+        Automation $automation,
+        AutomationRun $claim,
+        string $key,
+        \Throwable $e,
+        bool $countsAsNewFailure,
+    ): void {
+        $classified = $e instanceof PandoraException;
+        $code = $classified ? $e->errorCode() : 'unclassified';
+        $message = $this->redactor->redactText($e->getMessage());
+
+        $this->logger->error('Pandora automation dispatch failed', [
             'automation_id' => $automation->getKey(),
-            'autonomy_level' => $automation->effectiveAutonomy($agent)->value,
+            'occurrence_id' => $claim->getKey(),
+            'exception' => $e::class,
+            'message' => $message,
+            'classified' => $classified,
+        ]);
+
+        // A synchronous run can throw after its row exists. Link it, so the
+        // history points at the trace that explains the failure.
+        $run = Run::query()->where('idempotency_key', $key)->first();
+
+        $claim->forceFill([
+            'status' => OccurrenceStatus::Failed,
+            'reason' => mb_substr($code, 0, 191),
+            'error' => $message,
+            'run_id' => $run?->getKey() ?? $claim->run_id,
         ])->save();
 
-        return $run;
+        $this->audit->record(
+            action: 'automation.failed',
+            targetType: 'automation',
+            targetId: $automation->id,
+            runId: $run === null ? null : (string) $run->getKey(),
+            severity: 'error',
+            metadata: [
+                'slug' => $automation->slug,
+                'error_class' => $e::class,
+                'error_code' => $code,
+                'classified' => $classified,
+            ],
+        );
+
+        if (! $countsAsNewFailure) {
+            return;
+        }
+
+        $failures = $automation->consecutive_failures + 1;
+
+        $automation->forceFill(['consecutive_failures' => $failures])->save();
+
+        $limit = $automation->failureLimit();
+
+        if ($limit !== null && $failures >= $limit) {
+            $this->autonomy->disable($automation, sprintf(
+                'Disabled after %d consecutive failures. The last was: %s',
+                $failures,
+                $message,
+            ), DisabledBy::RetryPolicy);
+        }
     }
 
     /**

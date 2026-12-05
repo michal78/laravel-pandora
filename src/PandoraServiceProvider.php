@@ -133,6 +133,7 @@ use Pandora\UI\Livewire\WorkspacesIndex;
 use Pandora\UI\PandoraGate;
 use Pandora\Usage\BudgetGuard;
 use Pandora\Usage\UsageRecorder;
+use Psr\Log\LoggerInterface;
 
 /**
  * Boots Pandora into a host application.
@@ -440,6 +441,8 @@ final class PandoraServiceProvider extends ServiceProvider
             $app->make(AuditLogger::class),
             $app->make(TenantManager::class),
             $app->make(RunCanceller::class),
+            $app->make(LoggerInterface::class),
+            $app->make(Redactor::class),
         ));
 
         $this->app->singleton(WebhookReceiver::class, static fn (Container $app): WebhookReceiver => new WebhookReceiver(
