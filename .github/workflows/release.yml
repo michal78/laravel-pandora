@@ -41,12 +41,32 @@ jobs:
 
           # The first `## vX.Y.Z` heading wins. Phase headings and `Unreleased`
           # sections do not match, so history below stays inert.
-          version="$(grep -m1 -oP '^## v\K[0-9]+\.[0-9]+\.[0-9]+' CHANGELOG.md || true)"
+          #
+          # A SemVer pre-release suffix (`## v1.0.0-rc.1`) is part of the
+          # version and is captured whole. The old pattern stopped at the
+          # patch number, so that heading would have tagged and published
+          # v1.0.0 as a full release. The lookahead insists the version ends
+          # at whitespace or end of line, so a heading the pattern only half
+          # understands (`## v1.0.0+build`, `## v1.0.0rc1`) fails loudly here
+          # rather than releasing a prefix of itself.
+          version="$(grep -m1 -oP '^## v\K[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?(?=\s|$)' CHANGELOG.md || true)"
+          first="$(grep -m1 -oP '^## v[0-9].*' CHANGELOG.md || true)"
 
           if [ -z "$version" ]; then
             echo "No '## vX.Y.Z' heading found in CHANGELOG.md." >&2
             exit 1
           fi
+
+          # grep -m1 stops at the first line that MATCHES, so a malformed
+          # newer heading would be stepped over in favour of an older,
+          # already-tagged one -- and the release would silently no-op.
+          case "$first" in
+            "## v$version" | "## v$version "*) ;;
+            *)
+              echo "The first version heading is '$first', which does not parse as '## vX.Y.Z[-pre.release]'." >&2
+              exit 1
+              ;;
+          esac
 
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -119,8 +139,11 @@ jobs:
           set -euo pipefail
 
           # From the version's own heading to the next `## ` heading, exclusive.
-          awk -v ver="## v$VERSION" '
-            $0 ~ "^"ver { capture = 1; next }
+          # Compared as fields, not as a regex: `.` in a version is a wildcard
+          # to awk, and a prefix match would let `## v1.0.0` start capturing
+          # at `## v1.0.0-rc.1`.
+          awk -v ver="v$VERSION" '
+            !capture && $1 == "##" && $2 == ver { capture = 1; next }
             capture && /^## / { exit }
             capture { print }
           ' CHANGELOG.md > release-notes.md
@@ -150,11 +173,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Anything below 1.0.0 is published as a pre-release, so the API
+          # Anything below 1.0.0, and any version with a SemVer pre-release
+          # suffix (1.0.0-rc.1), is published as a pre-release, so the API
           # promise the version number makes is the one GitHub shows.
           prerelease=""
           case "$VERSION" in
-            0.*) prerelease="--prerelease" ;;
+            0.* | *-*) prerelease="--prerelease" ;;
           esac
 
           gh release create "v$VERSION" \
