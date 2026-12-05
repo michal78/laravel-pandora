@@ -526,19 +526,29 @@ final class AgentDetail extends Component
      */
     private function usageSummary(Agent $agent): array
     {
-        $records = UsageRecord::query()->where('agent_id', $agent->id)->get();
+        // Aggregated by the database: an agent's whole history is not
+        // something to hydrate into models to add up.
+        $row = UsageRecord::query()
+            ->where('agent_id', $agent->id)
+            ->toBase()
+            ->selectRaw(
+                'SUM(requests) AS calls, SUM(input_tokens) AS input_tokens, '
+                .'SUM(output_tokens) AS output_tokens, SUM(total_tokens) AS total_tokens, '
+                .'SUM(cost_micro) AS cost_micro, '
+                .'SUM(CASE WHEN cost_micro IS NULL THEN 1 ELSE 0 END) AS unpriced',
+            )
+            ->first();
 
         return [
-            'calls' => (int) $records->sum('requests'),
-            'input_tokens' => (int) $records->sum('input_tokens'),
-            'output_tokens' => (int) $records->sum('output_tokens'),
-            'total_tokens' => (int) $records->sum('total_tokens'),
+            'calls' => (int) ($row->calls ?? 0),
+            'input_tokens' => (int) ($row->input_tokens ?? 0),
+            'output_tokens' => (int) ($row->output_tokens ?? 0),
+            'total_tokens' => (int) ($row->total_tokens ?? 0),
             // Null rather than zero when nothing is priced: an agent whose
             // models are all unpriced has an unknown cost, not a free one.
-            'cost_micro' => $records->whereNotNull('cost_micro')->isEmpty()
-                ? null
-                : (int) $records->whereNotNull('cost_micro')->sum('cost_micro'),
-            'unpriced' => $records->whereNull('cost_micro')->count(),
+            // SUM over only NULLs is NULL, which is exactly that.
+            'cost_micro' => isset($row->cost_micro) ? (int) $row->cost_micro : null,
+            'unpriced' => (int) ($row->unpriced ?? 0),
         ];
     }
 
@@ -548,8 +558,13 @@ final class AgentDetail extends Component
         $this->description = $agent->description ?? '';
         $this->enabled = $agent->enabled;
 
-        $this->systemInstructions = $agent->system_instructions ?? '';
-        $this->roleInstructions = $agent->role_instructions ?? '';
+        // Only for somebody who may read them. Public properties travel to
+        // the browser in the component snapshot whether or not the markup
+        // renders them, so a gate in the view alone hides nothing.
+        $canViewPrompts = PandoraGate::allows('prompts.view');
+
+        $this->systemInstructions = $canViewPrompts ? ($agent->system_instructions ?? '') : '';
+        $this->roleInstructions = $canViewPrompts ? ($agent->role_instructions ?? '') : '';
 
         $this->defaultProvider = $agent->default_provider ?? '';
         $this->defaultModel = $agent->default_model ?? '';

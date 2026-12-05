@@ -84,6 +84,16 @@
         </div>
 
         <div class="pd-chat-thread" id="pd-thread">
+            {{-- The thread loads the newest messages, not all of them: it
+                 re-renders on every poll and broadcast. --}}
+            @if ($hasEarlierMessages)
+                <div class="pd-row" style="justify-content: center">
+                    <x-pandora::button variant="ghost" size="sm" wire:click="loadEarlier">
+                        Load earlier messages
+                    </x-pandora::button>
+                </div>
+            @endif
+
             @forelse ($messages as $message)
                 @php
                     $isUser = $message->role === \Pandora\Messages\Enums\MessageRole::User;
@@ -98,7 +108,7 @@
                     UNTRUSTED, so it is escaped like everything else.
                 --}}
                 @if ($isTool)
-                    @php($execution = $toolExecutions[$message->tool_call_id] ?? null)
+                    @php($execution = $toolExecutions[\Pandora\UI\Livewire\Chat::executionKey($message->run_id, $message->tool_call_id)] ?? null)
 
                     <div class="pd-tool-card" wire:key="msg-{{ $message->getKey() }}">
                         <div class="pd-tool-card-head">

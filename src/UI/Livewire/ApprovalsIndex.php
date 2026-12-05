@@ -53,9 +53,23 @@ final class ApprovalsIndex extends Component
         $this->error = null;
     }
 
+    /**
+     * `$scope` arrives from the browser. An unknown value is refused as an
+     * ordinary outcome -- `from()` would throw a ValueError and answer with a
+     * 500, which is an error page for a forged request and a stack trace in
+     * the log for nothing.
+     */
     public function approve(string $approvalId, string $scope = 'once'): void
     {
-        $this->resolve($approvalId, true, ApprovalScope::from($scope));
+        $resolved = ApprovalScope::tryFrom($scope);
+
+        if ($resolved === null) {
+            $this->error = 'That is not a scope an approval can be given for. Nothing was approved.';
+
+            return;
+        }
+
+        $this->resolve($approvalId, true, $resolved);
     }
 
     public function deny(string $approvalId): void

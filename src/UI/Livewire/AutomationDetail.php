@@ -451,7 +451,10 @@ final class AutomationDetail extends Component
     {
         $this->name = $automation->name;
         $this->description = $automation->description ?? '';
-        $this->prompt = $automation->prompt ?? '';
+        // Only for somebody who may read it: public properties travel to the
+        // browser in the component snapshot whether or not the view renders
+        // them.
+        $this->prompt = PandoraGate::allows('prompts.view') ? ($automation->prompt ?? '') : '';
 
         $this->triggerType = $automation->trigger_type->value;
         $this->cronExpression = $automation->cron_expression ?? '';
@@ -483,11 +486,14 @@ final class AutomationDetail extends Component
     private function candidateAttributes(Automation $automation): array
     {
         return match ($this->tab) {
-            'overview' => [
+            // The prompt only for somebody who may see it. Without that, the
+            // emptied field of a person who cannot read it would be saved
+            // over the real prompt the first time they renamed the automation.
+            'overview' => array_filter([
                 'name' => trim($this->name),
                 'description' => trim($this->description) === '' ? null : trim($this->description),
                 'prompt' => trim($this->prompt) === '' ? null : trim($this->prompt),
-            ],
+            ], static fn (string $key): bool => $key !== 'prompt' || PandoraGate::allows('prompts.view'), ARRAY_FILTER_USE_KEY),
             'schedule' => [
                 'trigger_type' => $this->triggerType,
                 'cron_expression' => trim($this->cronExpression) === '' ? null : trim($this->cronExpression),

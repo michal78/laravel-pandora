@@ -21,7 +21,7 @@
                     <x-pandora::status :state="$run->state" />
                 </div>
 
-                @if (! $run->state->isTerminal())
+                @if (! $run->state->isTerminal() && $canCancel)
                     <x-pandora::button variant="danger" size="sm" wire:click="cancel">Cancel</x-pandora::button>
                 @endif
             </div>
@@ -103,6 +103,11 @@
                 @if ($childRuns->isNotEmpty())
                     <div @if ($parentRun) style="margin-top: var(--pd-space-4)" @endif>
                         <div class="pd-stat-label">Delegated to</div>
+                        @if ($childRunCount > $childRuns->count())
+                            <p class="pd-faint">
+                                Showing the first {{ $childRuns->count() }} of {{ $childRunCount }} delegated runs.
+                            </p>
+                        @endif
                         <table class="pd-table">
                             <thead>
                                 <tr><th>Run</th><th>Agent</th><th>State</th><th>Started</th></tr>
@@ -129,7 +134,7 @@
 
         <x-pandora::card title="Trace">
             <x-slot:actions>
-                <span class="pd-faint">{{ $steps->count() }} steps</span>
+                <span class="pd-faint">{{ number_format($steps->total()) }} steps</span>
             </x-slot:actions>
 
             <div class="pd-timeline">
@@ -155,9 +160,14 @@
                                 </span>
                             </div>
 
+                            {{-- Internal detail, gated like the run-level error above. --}}
                             @if ($step->error_message)
-                                <div class="pd-payload" style="color: var(--pd-danger)">{{ $step->error_class }}
+                                @if ($canViewTrace)
+                                    <div class="pd-payload" style="color: var(--pd-danger)">{{ $step->error_class }}
 {{ $step->error_message }}</div>
+                                @else
+                                    <div class="pd-faint" style="color: var(--pd-danger)">This step failed. Internal details are visible to administrators only.</div>
+                                @endif
                             @endif
 
                             {{--
@@ -186,10 +196,17 @@
                                 </div>
                             @endif
 
-                            @if ($step->payload)
+                            {{--
+                                Tool arguments and results are tool I/O, behind
+                                `pandora.tools.io.view` here as on the chat and
+                                approval pages. The rest of the payload -- which
+                                tool, which layer decided, why -- stays visible.
+                            --}}
+                            @php($payload = $canViewToolIo ? $step->payload : \Illuminate\Support\Arr::except($step->payload ?? [], ['arguments', 'result']))
+                            @if ($payload)
                                 <details class="pd-details">
                                     <summary>Payload</summary>
-                                    <div class="pd-payload">{{ json_encode($step->payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) }}</div>
+                                    <div class="pd-payload">{{ json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) }}</div>
                                 </details>
                             @endif
 
@@ -205,6 +222,8 @@
                     <p class="pd-faint">No steps recorded yet.</p>
                 @endforelse
             </div>
+
+            {{ $steps->links('pandora::pagination') }}
         </x-pandora::card>
     @endif
 </div>
