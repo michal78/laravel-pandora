@@ -7,17 +7,21 @@ namespace Pandora\Runs;
 use Illuminate\Database\ConnectionInterface;
 use Pandora\Runs\Enums\RunStepStatus;
 use Pandora\Runs\Enums\RunStepType;
+use Pandora\Support\Concerns\AppendsInSequence;
 use Pandora\Support\Redactor;
 
 /**
  * Appends steps to a run's trace.
  *
  * The single write path for run steps, so redaction and sequencing are applied
- * once rather than trusted to every call site. Sequence allocation is
- * transactional; the unique index on (run_id, sequence) is the real guarantee.
+ * once rather than trusted to every call site. Sequence allocation locks the
+ * run row and retries a lost race; the unique index on (run_id, sequence) is
+ * the real guarantee. See AppendsInSequence.
  */
 final class RunStepRecorder
 {
+    use AppendsInSequence;
+
     public function __construct(
         private readonly ConnectionInterface $connection,
         private readonly Redactor $redactor,
@@ -40,10 +44,13 @@ final class RunStepRecorder
         ?string $errorClass = null,
         ?string $errorMessage = null,
     ): RunStep {
-        return $this->connection->transaction(function () use (
+        return $this->appendInSequence($this->connection, function () use (
             $run, $type, $status, $payload, $label, $rawMeta,
             $inputTokens, $outputTokens, $durationMs, $errorClass, $errorMessage
         ): RunStep {
+            // The serialisation point for every writer of this run's trace.
+            Run::acrossAllTenants()->whereKey($run->getKey())->toBase()->lockForUpdate()->value('id');
+
             $now = now();
 
             /** @var RunStep $step */

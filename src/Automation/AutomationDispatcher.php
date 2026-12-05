@@ -176,10 +176,7 @@ final class AutomationDispatcher
             ->where('automation_id', $automation->getKey())
             ->where('idempotency_key', $key)
             ->where('status', OccurrenceStatus::Failed->value)
-            ->update([
-                'status' => OccurrenceStatus::Claimed->value,
-                'updated_at' => now(),
-            ]);
+            ->update(['status' => OccurrenceStatus::Claimed->value]);
 
         if ($reclaimed !== 1) {
             return [null, false];

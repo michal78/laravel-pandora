@@ -142,24 +142,19 @@ final class LinkCodes
             throw ChannelLinkDenied::alreadyLinked();
         }
 
-        $this->connection->transaction(function () use ($record, $identity, $user): void {
-            /** @var Model&Authorizable $user */
-            $record->forceFill([
-                'consumed_at' => Carbon::now(),
-                'redeemed_by_type' => $user::class,
-                'redeemed_by_id' => (string) $user->getKey(),
-            ])->save();
+        try {
+            $outcome = $this->connection->transaction(fn (): string => $this->consume($record, $identity, $user));
+        } catch (ChannelLinkDenied $e) {
+            $this->recordFailure((string) $identity->getKey(), 'already_linked');
 
-            $identity->forceFill([
-                'linked_user_type' => $user::class,
-                'linked_user_id' => (string) $user->getKey(),
-                'linked_at' => Carbon::now(),
-                // A new epoch, so this link starts a fresh isolation boundary
-                // rather than inheriting whatever the previous holder said.
-                'link_epoch' => $identity->link_epoch + 1,
-                'conversation_id' => null,
-            ])->save();
-        });
+            throw $e;
+        }
+
+        if ($outcome !== 'linked') {
+            $this->recordFailure((string) $identity->getKey(), $outcome);
+
+            throw ChannelLinkDenied::invalidCode();
+        }
 
         $this->audit->record(
             action: 'channel.identity_linked',
@@ -172,6 +167,61 @@ final class LinkCodes
         );
 
         return $identity->refresh();
+    }
+
+    /**
+     * Consume the code and link the identity -- both, or neither.
+     *
+     * Returns `linked`, or `expired_or_used` when another redemption consumed
+     * the code first (nothing written). Throws when the identity was linked
+     * under us, which rolls the code consumption back.
+     *
+     * @throws ChannelLinkDenied
+     */
+    private function consume(ChannelLinkCode $record, ChannelIdentity $identity, Authorizable $user): string
+    {
+        /** @var Model&Authorizable $user */
+        $now = Carbon::now();
+
+        // Conditional on the row still being redeemable, so two concurrent
+        // redemptions of one code cannot both succeed: the database lets
+        // exactly one of these UPDATEs match. The checks in redeem() read a
+        // row that another request may have consumed since.
+        $consumed = ChannelLinkCode::query()
+            ->whereKey($record->getKey())
+            ->whereNull('consumed_at')
+            ->where('expires_at', '>', $now)
+            ->update([
+                'consumed_at' => $now,
+                'redeemed_by_type' => $user::class,
+                'redeemed_by_id' => (string) $user->getKey(),
+            ]);
+
+        if ($consumed !== 1) {
+            return 'expired_or_used';
+        }
+
+        // The same guard on the identity: only an unlinked identity at the
+        // epoch we read may be linked. A loser here rolls the code back.
+        $linked = ChannelIdentity::query()
+            ->whereKey($identity->getKey())
+            ->whereNull('linked_user_id')
+            ->where('link_epoch', $identity->link_epoch)
+            ->update([
+                'linked_user_type' => $user::class,
+                'linked_user_id' => (string) $user->getKey(),
+                'linked_at' => $now,
+                // A new epoch, so this link starts a fresh isolation boundary
+                // rather than inheriting whatever the previous holder said.
+                'link_epoch' => $identity->link_epoch + 1,
+                'conversation_id' => null,
+            ]);
+
+        if ($linked !== 1) {
+            throw ChannelLinkDenied::alreadyLinked();
+        }
+
+        return 'linked';
     }
 
     /**
