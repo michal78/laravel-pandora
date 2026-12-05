@@ -10,6 +10,7 @@ use Pandora\Audit\AuditLogger;
 use Pandora\Conversations\Session;
 use Pandora\Core\Actor\ActorContext;
 use Pandora\Jobs\StartAgentRun;
+use Pandora\Runs\Enums\AutonomyLevel;
 use Pandora\Runs\Enums\RunState;
 use Pandora\Runs\Enums\RunStepStatus;
 use Pandora\Runs\Enums\RunStepType;
@@ -78,6 +79,9 @@ final class Delegator
                 trigger: TriggerType::Delegation,
                 input: $instruction,
                 parent: $parent,
+                // On the INSERT, not stamped afterwards: on a synchronous
+                // queue the child's whole tool loop runs inside dispatch().
+                autonomyLevel: $this->autonomyFor($parent, $target),
             );
 
             $child->forceFill([
@@ -135,6 +139,35 @@ final class Delegator
         );
 
         return $child;
+    }
+
+    /**
+     * The leash a child runs on: never longer than its parent's.
+     *
+     * An interactive parent (no level) has an interactive child -- the person
+     * watching the parent is the boundary, exactly as for any run they start.
+     * An unattended parent hands down its level, narrowed further by the child
+     * agent's own when that is stricter. Without this, a child of an
+     * `act_with_approval` run would carry no level at all and read as
+     * interactive to the gatekeeper, so one approved delegation would buy
+     * every mutating tool the child holds with nobody asked. Delegation would
+     * be the way out of the autonomy clamp, one hop long, which is the same
+     * shape of hole the ability intersection exists to close. See ADR-0009.
+     */
+    private function autonomyFor(Run $parent, Agent $target): ?AutonomyLevel
+    {
+        $ceiling = $parent->autonomy_level;
+
+        if ($ceiling === null) {
+            return null;
+        }
+
+        // Read defensively: an agent instance that was created in this
+        // request and never refreshed does not yet hold the column default.
+        // The parent's level is still the ceiling either way.
+        $own = $target->getAttribute('autonomy_level');
+
+        return $own instanceof AutonomyLevel ? $ceiling->narrowerOf($own) : $ceiling;
     }
 
     /**

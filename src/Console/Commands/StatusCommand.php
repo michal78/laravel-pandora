@@ -5,16 +5,21 @@ declare(strict_types=1);
 namespace Pandora\Console\Commands;
 
 use Illuminate\Console\Command;
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Support\Facades\Schema;
 use Livewire\Livewire;
 use Pandora\Agents\AgentRegistry;
 use Pandora\Automation\Automation;
+use Pandora\Contracts\TenantResolver;
 use Pandora\Conversations\Conversation;
+use Pandora\Core\Tenancy\NullTenantResolver;
+use Pandora\Core\Tenancy\TenantManager;
 use Pandora\Pandora;
 use Pandora\Providers\ProviderManager;
 use Pandora\Runs\Enums\RunState;
 use Pandora\Runs\Run;
 use Pandora\Runs\RunLock;
+use Pandora\Support\ConfigFlag;
 
 final class StatusCommand extends Command
 {
@@ -40,9 +45,22 @@ final class StatusCommand extends Command
         $this->components->twoColumnDetail('<fg=gray>Version</>', app(Pandora::class)->version());
         $this->components->twoColumnDetail('<fg=gray>Default provider</>', (string) config('pandora.providers.default'));
         $this->components->twoColumnDetail('<fg=gray>Default model</>', (string) config('pandora.models.default'));
+        // Two separate facts, because the old single line conflated them. The
+        // packaged UI polls whatever this flag says -- its layout loads no Echo
+        // client -- so "Realtime enabled" told an operator their control
+        // center was live-streaming when it was not. The flag only decides
+        // whether events are BROADCAST, for a host that subscribes itself, and
+        // whether that reaches anyone depends on a broadcaster this command
+        // cannot see.
         $this->components->twoColumnDetail(
-            '<fg=gray>Realtime</>',
-            config('pandora.realtime.enabled') ? '<fg=green>enabled</>' : '<fg=yellow>polling fallback</>',
+            '<fg=gray>Control center updates</>',
+            sprintf('polling every %d ms', (int) config('pandora.realtime.poll_interval_ms', 2500)),
+        );
+        $this->components->twoColumnDetail(
+            '<fg=gray>Broadcast events</>',
+            ConfigFlag::enabled(app(ConfigRepository::class), 'pandora.realtime.enabled', true)
+                ? 'emitted <fg=gray>(for a host frontend with its own Echo client)</>'
+                : '<fg=gray>off</>',
         );
         // Three states, not two. The config flag says whether the control
         // center is WANTED; `Livewire` says whether it can exist. The provider
@@ -59,12 +77,23 @@ final class StatusCommand extends Command
                 default => '<fg=green>enabled</>',
             },
         );
+        // Tenancy is whatever the bound resolver says, and strictness is what
+        // the TenantManager actually enforces -- not what a config key claims.
+        // `pandora.tenancy.enabled` gates nothing anywhere in the package, so
+        // it is deliberately not consulted: reporting "enabled" from it
+        // described a switch that does not exist, and a null resolver with
+        // that flag on is still single-tenant.
+        $tenants = app(TenantManager::class);
+        $resolver = app(TenantResolver::class);
+        $multiTenant = ! $resolver instanceof NullTenantResolver;
+
         $this->components->twoColumnDetail(
             '<fg=gray>Tenancy</>',
             match (true) {
-                (bool) config('pandora.tenancy.strict') => 'enabled (strict)',
-                (bool) config('pandora.tenancy.enabled') => 'enabled',
-                default => 'single-tenant',
+                $multiTenant && $tenants->strict() => 'multi-tenant, strict <fg=gray>('.$resolver::class.')</>',
+                $multiTenant => 'multi-tenant <fg=yellow>(not strict)</> <fg=gray>('.$resolver::class.')</>',
+                $tenants->strict() => 'single-tenant, strict <fg=gray>(null resolver: only global rows)</>',
+                default => 'single-tenant <fg=gray>(null resolver)</>',
             },
         );
 

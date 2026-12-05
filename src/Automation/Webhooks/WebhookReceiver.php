@@ -13,6 +13,8 @@ use Pandora\Automation\Automation;
 use Pandora\Automation\AutomationDispatcher;
 use Pandora\Automation\Enums\AutomationTrigger;
 use Pandora\Automation\WebhookDelivery;
+use Pandora\Core\Tenancy\TenantContext;
+use Pandora\Core\Tenancy\TenantManager;
 use Pandora\Exceptions\WebhookRejected;
 use Pandora\Support\Concerns\DetectsUniqueViolations;
 use Pandora\Support\Redactor;
@@ -60,6 +62,36 @@ final class WebhookReceiver
         }
 
         $automation = $this->automation($slug);
+
+        // Everything from here on happens INSIDE the automation's tenant, as
+        // a scheduled tick does on the worker and an inbound channel message
+        // does in ChannelInbox. The webhook route is unauthenticated, so in a
+        // non-strict deployment usually nobody is resolved, and the run the
+        // dispatcher creates would take its tenant from the ambient context:
+        // a tenant's webhook would start a run with `tenant_id = null`,
+        // visible to every tenant and to none of its own tenant-scoped reads.
+        // The automation is the only trustworthy source of the tenant -- never
+        // the payload. Resolved from the container rather than injected
+        // because the provider's explicit binding is outside this module.
+        $tenant = $automation->tenant_id === null ? null : new TenantContext($automation->tenant_id);
+
+        /** @var array{run_id: string|null, occurrence_id: string, duplicate: bool} */
+        return app(TenantManager::class)->with(
+            $tenant,
+            fn (): array => $this->accept($automation, $body, $signatureHeader, $sourceIp),
+        );
+    }
+
+    /**
+     * Verify, claim the nonce and dispatch, inside the automation's tenant.
+     *
+     * @return array{run_id: string|null, occurrence_id: string, duplicate: bool}
+     *
+     * @throws WebhookRejected
+     */
+    private function accept(Automation $automation, string $body, ?string $signatureHeader, ?string $sourceIp): array
+    {
+        $slug = $automation->slug;
         $secret = $automation->webhook_secret;
 
         // An automation with no secret is not an endpoint. Answering 404

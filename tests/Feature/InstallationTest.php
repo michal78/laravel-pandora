@@ -307,6 +307,45 @@ it('calls the control center enabled when it is on and Livewire is present', fun
         ->assertSuccessful();
 });
 
+/**
+ * The packaged layout loads no Echo client and the pages poll, so a status
+ * line reading "Realtime: enabled" from the config flag alone told an operator
+ * their control center was streaming live when it never was.
+ */
+it('reports that the control center polls and that broadcasts are for a host frontend', function (): void {
+    config()->set('pandora.realtime.enabled', true);
+
+    expect(Artisan::call('pandora:status'))->toBe(0);
+
+    $output = Artisan::output();
+
+    expect($output)->toContain('polling every 2500 ms')
+        ->and($output)->toContain('for a host frontend with its own Echo client')
+        ->and($output)->not->toMatch('/Realtime\s+\.*\s*enabled/');
+});
+
+it('reports broadcasts off when realtime is switched off with an operator-style value', function (): void {
+    config()->set('pandora.realtime.enabled', 'off');
+
+    $this->artisan('pandora:status')
+        ->doesntExpectOutputToContain('for a host frontend with its own Echo client')
+        ->assertSuccessful();
+});
+
+it('does not tell an installer that Reverb streams the control center live', function (): void {
+    // One heredoc is one write, and a write satisfies only one output
+    // expectation -- so the text is read back whole rather than matched twice.
+    expect(Artisan::call('pandora:install', ['--no-migrate' => true]))->toBe(0);
+
+    $output = Artisan::output();
+
+    expect($output)->not->toContain('Reverb streams runs')
+        ->and($output)->toContain('loads no Echo client')
+        // The default grants include usage.view; the installer used to list
+        // only access and chat, so the Usage page looked like a leak.
+        ->and($output)->toContain('view token usage (`usage.view`)');
+});
+
 it('lists agents, and says so clearly when there are none', function (): void {
     $this->artisan('pandora:agent:list')->assertSuccessful();
 });

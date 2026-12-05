@@ -270,10 +270,14 @@ final class PandoraServiceProvider extends ServiceProvider
             return $app->make($class);
         });
 
-        $this->app->singleton(TenantManager::class, static fn (Container $app): TenantManager => new TenantManager(
-            $app->make(TenantResolver::class),
-            (bool) $app->make(Config::class)->get('pandora.tenancy.strict', false),
-        ));
+        $this->app->singleton(TenantManager::class, static function (Container $app): TenantManager {
+            // Passed raw: a `(bool)` cast here reads PANDORA_TENANCY_STRICT=off as
+            // on, and TenantManager reads the switch the way an operator wrote it.
+            /** @var bool|int|string|null $strict */
+            $strict = $app->make(Config::class)->get('pandora.tenancy.strict', false);
+
+            return new TenantManager($app->make(TenantResolver::class), $strict);
+        });
 
         $this->app->singleton(ActorResolver::class, static function (Container $app): ActorResolver {
             /** @var Config $config */

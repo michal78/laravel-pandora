@@ -6,6 +6,7 @@ namespace Pandora\Delegation;
 
 use Illuminate\Contracts\Config\Repository as Config;
 use Pandora\Agents\Agent;
+use Pandora\Mcp\RemoteToolResolver;
 use Pandora\Runs\Run;
 use Pandora\Tools\Tool;
 use Pandora\Tools\ToolReference;
@@ -38,6 +39,7 @@ final class AbilityIntersection
     public function __construct(
         private readonly ToolRegistry $registry,
         private readonly Config $config,
+        private readonly RemoteToolResolver $remote,
     ) {}
 
     /**
@@ -82,7 +84,8 @@ final class AbilityIntersection
     }
 
     /**
-     * The tool names an AGENT may request -- authorization layer 2, resolved.
+     * The tool names an AGENT may request -- authorization layer 2, resolved,
+     * plus the remote tools it holds a live approval for.
      *
      * Deny beats allow, exactly as the gatekeeper reads it, and the
      * always-available tools are folded in so that a child does not lose the
@@ -106,6 +109,18 @@ final class AbilityIntersection
                     && ! ToolReference::matches($tool, $denied),
             ),
         );
+
+        // Remote tools are granted by approval rather than by the allowlist,
+        // so they are folded in from the approvals -- still subject to the
+        // deny list, exactly as the gatekeeper reads it. Leaving them out
+        // would make every remote tool unreachable from a delegated run;
+        // letting the gatekeeper skip the intersection for them instead was
+        // the hole: a child reached remote tools its parent never held.
+        foreach ($this->remote->available($agent) as $tool) {
+            if (! ToolReference::matches($tool, $denied)) {
+                $names[] = $tool->name();
+            }
+        }
 
         return array_values(array_unique($names));
     }

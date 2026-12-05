@@ -230,15 +230,16 @@ final class InstallCommand extends Command
              Without it no /pandora route is registered at all, so the page 404s rather
              than erroring. `php artisan pandora:status` reports which of the two you have.
 
-          <options=bold>3. Realtime (optional)</>
-             Reverb streams runs, tool calls and approvals live.
+          <options=bold>3. Realtime broadcasts (optional, for your own frontend)</>
+             The packaged control center POLLS the database every few seconds
+             (`pandora.realtime.poll_interval_ms`); it loads no Echo client, so it shows the
+             same thing with or without a broadcaster.
 
-               composer require laravel/reverb
-               php artisan reverb:install
-               php artisan reverb:start
-
-             Pandora works without it: the database is authoritative, so the UI falls back to
-             polling and stays correct. Set PANDORA_REALTIME_ENABLED=false to opt out.
+             With PANDORA_REALTIME_ENABLED on (the default), Pandora also broadcasts run,
+             tool-call and approval events on private channels, for a host application that
+             wires Laravel Echo into its own pages. To receive them, configure a broadcaster
+             (Reverb, Pusher, Ably ...) and Echo in your app. Set PANDORA_REALTIME_ENABLED=false
+             if nothing subscribes.
 
           <options=bold>4. Scheduler (needed for automations)</>
              Automations are driven by Laravel's scheduler.
@@ -258,9 +259,9 @@ final class InstallCommand extends Command
              class and list it in `pandora.agents.definitions`.
 
           <options=bold>7. Authorization</>
-             Pandora defines a gate per ability. By default any authenticated user may access
-             and chat, and every administrative ability is DENIED. Define gates of the same
-             name in your application to take control.
+             Pandora defines a gate per ability. By default any authenticated user may access,
+             chat and view token usage (`usage.view`); every other ability -- costs included --
+             is DENIED. Define gates of the same name in your application to take control.
 
           Then open <options=bold>/pandora</>, and run <options=bold>php artisan pandora:status</> to check things over.
         TXT);
