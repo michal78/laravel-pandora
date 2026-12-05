@@ -149,3 +149,14 @@ it('records the health a provider itself reports', function (): void {
 
     expect(monitor()->status('openai')->message)->toBe('HTTP 500');
 });
+
+it('does not count a probe that cannot tell as a failure', function (): void {
+    config()->set('pandora.providers.health.failure_threshold', 3);
+
+    foreach (range(1, 10) as $_) {
+        monitor()->record('laravel-ai', ProviderHealth::unknown());
+    }
+
+    expect(monitor()->isUsable('laravel-ai'))->toBeTrue()
+        ->and(monitor()->status('laravel-ai')->status)->not->toBe('degraded');
+});
