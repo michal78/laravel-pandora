@@ -68,8 +68,9 @@ final class DelegationGuard
             );
         }
 
-        /** @var int $maxDepth */
-        $maxDepth = $this->config->get('pandora.delegation.max_depth', 2);
+        // Cast: the value comes from env(), which leaves `2` a string, and the
+        // `=== 1` below would then never match.
+        $maxDepth = (int) $this->config->get('pandora.delegation.max_depth', 2);
 
         if ($parent->delegation_depth + 1 > $maxDepth) {
             return DelegationDecision::refuse(

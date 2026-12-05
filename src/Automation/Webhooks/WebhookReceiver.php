@@ -69,15 +69,19 @@ final class WebhookReceiver
             throw $this->reject($automation, null, WebhookRejected::notConfigured($slug), $sourceIp, $body);
         }
 
-        $signature = WebhookSignature::parse($signatureHeader);
-
         /** @var int $tolerance */
         $tolerance = $this->config->get('pandora.automation.webhooks.tolerance_seconds', 300);
 
+        $signature = null;
+
+        // Parsing is inside the try: a missing or malformed header is a
+        // rejection like any other, and has to leave a delivery row and an
+        // audit entry. Outside it, the commonest probe left no trace at all.
         try {
+            $signature = WebhookSignature::parse($signatureHeader);
             $signature->verify($secret, $body, $tolerance);
         } catch (WebhookRejected $e) {
-            throw $this->reject($automation, $signature->hash, $e, $sourceIp, $body);
+            throw $this->reject($automation, $signature?->hash, $e, $sourceIp, $body);
         }
 
         $delivery = $this->recordDelivery($automation, $signature->hash, $sourceIp, $body);

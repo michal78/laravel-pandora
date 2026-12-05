@@ -104,6 +104,7 @@ use Pandora\Runs\RunLock;
 use Pandora\Runs\RunStateMachine;
 use Pandora\Runs\RunStepRecorder;
 use Pandora\Support\ConfigDefaults;
+use Pandora\Support\ConfigFlag;
 use Pandora\Support\CorrelationId;
 use Pandora\Support\Redactor;
 use Pandora\Tools\BuiltIn\BuiltInTools;
@@ -133,6 +134,7 @@ use Pandora\UI\Livewire\WorkspacesIndex;
 use Pandora\UI\PandoraGate;
 use Pandora\Usage\BudgetGuard;
 use Pandora\Usage\UsageRecorder;
+use Psr\Log\LoggerInterface;
 
 /**
  * Boots Pandora into a host application.
@@ -440,6 +442,8 @@ final class PandoraServiceProvider extends ServiceProvider
             $app->make(AuditLogger::class),
             $app->make(TenantManager::class),
             $app->make(RunCanceller::class),
+            $app->make(LoggerInterface::class),
+            $app->make(Redactor::class),
         ));
 
         $this->app->singleton(WebhookReceiver::class, static fn (Container $app): WebhookReceiver => new WebhookReceiver(
@@ -484,8 +488,9 @@ final class PandoraServiceProvider extends ServiceProvider
         $this->app->singleton(HashEmbeddingProvider::class, static function (Container $app): HashEmbeddingProvider {
             /** @var Config $config */
             $config = $app->make(Config::class);
-            /** @var int $dimensions */
-            $dimensions = $config->get('pandora.memory.embeddings.dimensions', 256);
+            // Cast: env() leaves `512` a string, and under strict types the
+            // constructor would reject it with a TypeError at first use.
+            $dimensions = (int) $config->get('pandora.memory.embeddings.dimensions', 256);
 
             return new HashEmbeddingProvider($dimensions);
         });
@@ -803,11 +808,11 @@ final class PandoraServiceProvider extends ServiceProvider
         $tools = $config->get('pandora.tools.registered', []);
 
         // Registered, not granted: an agent still has to name each one.
-        if ($config->get('pandora.tools.builtin.enabled', true) === true) {
+        if (ConfigFlag::enabled($config, 'pandora.tools.builtin.enabled', true)) {
             $tools = [...BuiltInTools::all(), ...$tools];
         }
 
-        if ($config->get('pandora.tools.discovery.enabled') === true) {
+        if (ConfigFlag::enabled($config, 'pandora.tools.discovery.enabled', false)) {
             /** @var string $path */
             $path = $config->get('pandora.tools.discovery.path', '');
             $tools = [...$tools, ...ToolDiscovery::in($path)];
@@ -912,8 +917,8 @@ final class PandoraServiceProvider extends ServiceProvider
         /** @var Config $config */
         $config = $this->app->make(Config::class);
 
-        if ($config->get('pandora.automation.enabled', true) !== true
-            || $config->get('pandora.automation.schedule.enabled', true) !== true) {
+        if (! ConfigFlag::enabled($config, 'pandora.automation.enabled', true)
+            || ! ConfigFlag::enabled($config, 'pandora.automation.schedule.enabled', true)) {
             return;
         }
 
@@ -946,7 +951,7 @@ final class PandoraServiceProvider extends ServiceProvider
         /** @var Config $config */
         $config = $this->app->make(Config::class);
 
-        if ($config->get('pandora.automation.enabled', true) !== true) {
+        if (! ConfigFlag::enabled($config, 'pandora.automation.enabled', true)) {
             return;
         }
 
@@ -968,8 +973,8 @@ final class PandoraServiceProvider extends ServiceProvider
             app(EventTriggerRegistry::class)->flush();
         });
 
-        if ($config->get('pandora.automation.webhooks.enabled', true) !== true
-            || $config->get('pandora.routes.enabled', true) !== true) {
+        if (! ConfigFlag::enabled($config, 'pandora.automation.webhooks.enabled', true)
+            || ! ConfigFlag::enabled($config, 'pandora.routes.enabled', true)) {
             return;
         }
 
@@ -1056,7 +1061,7 @@ final class PandoraServiceProvider extends ServiceProvider
      */
     private function registerMcpServerRoute(Config $config): void
     {
-        if ($config->get('pandora.mcp.server.enabled', false) !== true) {
+        if (! ConfigFlag::enabled($config, 'pandora.mcp.server.enabled', false)) {
             return;
         }
 

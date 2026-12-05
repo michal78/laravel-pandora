@@ -184,8 +184,7 @@ final class DelegationCompleter
      */
     private function bounded(string $content): string
     {
-        /** @var int $limit */
-        $limit = $this->config->get('pandora.delegation.max_result_length', 8000);
+        $limit = (int) $this->config->get('pandora.delegation.max_result_length', 8000);
 
         $content = $this->redactor->redactText(trim($content));
 
