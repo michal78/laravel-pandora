@@ -10,6 +10,7 @@ use Pandora\Audit\Data\AuditPage;
 use Pandora\Audit\Data\AuditQuery;
 use Pandora\Contracts\AuditTrail;
 use Pandora\Core\Actor\ActorManager;
+use Pandora\Core\Tenancy\TenantManager;
 use Pandora\Exceptions\AuthorizationDenied;
 use Pandora\UI\PandoraGate;
 
@@ -48,7 +49,7 @@ final class EloquentAuditTrail implements AuditTrail
         /** @var Builder<AuditLog> $builder */
         $builder = AuditLog::query()->where(
             'tenant_id',
-            app(\Pandora\Core\Tenancy\TenantManager::class)->currentId(),
+            app(TenantManager::class)->currentId(),
         );
         $this->filter($builder, $query);
 
