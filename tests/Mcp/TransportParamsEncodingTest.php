@@ -6,6 +6,7 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Pandora\Mcp\McpServer;
 use Pandora\Mcp\Transport\HttpTransport;
+use Pandora\Mcp\Transport\StdioTransport;
 
 /**
  * JSON-RPC 2.0 says `params`, when present, is an object or an array, and MCP
@@ -82,4 +83,44 @@ it('still sends empty tool arguments as a JSON object', function (): void {
 
         return true;
     });
+});
+
+/**
+ * The same defect, on the other transport. v0.2.1 fixed `params` in
+ * HttpTransport only, so a stdio server still received `"params":[]`.
+ *
+ * Run against a real child process -- the PHP binary running this suite --
+ * which writes the exact bytes it was sent to a file, because the raw request
+ * is the contract and nothing decoded can tell `[]` from `{}`.
+ */
+it('sends stdio tools/list params as a JSON object, not an empty array', function (): void {
+    $captured = tempnam(sys_get_temp_dir(), 'pandora-stdio-');
+
+    /** @var McpServer $server */
+    $server = McpServer::query()->create([
+        'name' => 'Local',
+        'slug' => 'local',
+        'namespace' => 'local',
+        'transport' => 'stdio',
+        'command' => PHP_BINARY,
+        'command_arguments' => [
+            '-r',
+            'file_put_contents($argv[1], stream_get_contents(STDIN));'
+                .'echo json_encode(["jsonrpc" => "2.0", "id" => "1", "result" => ["tools" => []]]);',
+            '--',
+            $captured,
+        ],
+    ]);
+
+    try {
+        (new StdioTransport)->listTools($server);
+
+        $body = trim((string) file_get_contents($captured));
+
+        expect($body)->toContain('"params":{}')
+            ->and($body)->not->toContain('"params":[]')
+            ->and(json_decode($body, false, 64, JSON_THROW_ON_ERROR)->params)->toBeInstanceOf(stdClass::class);
+    } finally {
+        @unlink($captured);
+    }
 });

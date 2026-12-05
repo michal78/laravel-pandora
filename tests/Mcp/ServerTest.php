@@ -2,10 +2,13 @@
 
 declare(strict_types=1);
 
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
+use Pandora\Exceptions\McpDenied;
 use Pandora\Mcp\Enums\McpTransport;
 use Pandora\Mcp\Enums\ServerHealth;
 use Pandora\Mcp\McpServer;
+use Pandora\Mcp\Transport\HttpTransport;
 
 /**
  * Phase 6, criterion 14 — a server persists, and its credential does not live
@@ -105,4 +108,109 @@ it('keeps one tenant\'s servers out of another\'s', function (): void {
     inTenant('globex', function (): void {
         expect(McpServer::query()->count())->toBe(0);
     });
+});
+
+it('takes its timeout from PANDORA_MCP_TIMEOUT when the row names none', function (): void {
+    // `pandora.mcp.client.timeout_seconds` used to be read by nothing: every
+    // row got a literal 30 from the model and the env var changed no call.
+    config()->set('pandora.mcp.client.timeout_seconds', 7);
+
+    /** @var McpServer $server */
+    $server = McpServer::query()->create([
+        'name' => 'Ledger', 'slug' => 'ledger', 'namespace' => 'ledger',
+        'endpoint' => 'https://mcp.example.test/rpc',
+    ]);
+
+    expect($server->timeout_seconds)->toBe(7)
+        ->and($server->refresh()->timeoutSeconds())->toBe(7);
+});
+
+it('keeps a timeout the row names itself', function (): void {
+    config()->set('pandora.mcp.client.timeout_seconds', 7);
+
+    /** @var McpServer $server */
+    $server = McpServer::query()->create([
+        'name' => 'Ledger', 'slug' => 'ledger', 'namespace' => 'ledger',
+        'endpoint' => 'https://mcp.example.test/rpc', 'timeout_seconds' => 45,
+    ]);
+
+    expect($server->timeoutSeconds())->toBe(45);
+});
+
+it('falls back to configuration for a row whose timeout is zero', function (): void {
+    // Zero reads to both transports as "no timeout" -- the hang the bound is
+    // for. A row carrying one is treated as naming none.
+    config()->set('pandora.mcp.client.timeout_seconds', 9);
+
+    expect((new McpServer(['timeout_seconds' => 0]))->timeoutSeconds())->toBe(9);
+});
+
+it('passes the configured timeout to the HTTP client', function (): void {
+    config()->set('pandora.mcp.client.timeout_seconds', 11);
+    config()->set('pandora.mcp.client.enabled', true);
+
+    /** @var McpServer $server */
+    $server = McpServer::query()->create([
+        'name' => 'Ledger', 'slug' => 'ledger', 'namespace' => 'ledger',
+        'endpoint' => 'https://mcp.example.test/rpc',
+    ]);
+
+    $seen = null;
+
+    Http::fake(function ($request, array $options) use (&$seen) {
+        $seen = $options['timeout'] ?? null;
+
+        return Http::response(['jsonrpc' => '2.0', 'id' => '1', 'result' => ['tools' => []]]);
+    });
+
+    app(HttpTransport::class)->listTools($server);
+
+    expect($seen)->toBe(11);
+});
+
+it('refuses a second global server claiming a namespace already taken', function (): void {
+    // unique(tenant_id, namespace) does not constrain two NULL tenant ids on
+    // any engine, so the refusal is the application's.
+    McpServer::query()->create([
+        'name' => 'Ledger', 'slug' => 'ledger', 'namespace' => 'ledger',
+        'endpoint' => 'https://mcp.example.test/rpc',
+    ]);
+
+    expect(fn () => McpServer::query()->create([
+        'name' => 'Ledger two', 'slug' => 'ledger-two', 'namespace' => 'ledger',
+        'endpoint' => 'https://other.example.test/rpc',
+    ]))->toThrow(McpDenied::class, 'namespace [ledger]');
+
+    expect(McpServer::query()->count())->toBe(1);
+});
+
+it('refuses renaming a global server onto a namespace already taken', function (): void {
+    McpServer::query()->create([
+        'name' => 'Ledger', 'slug' => 'ledger', 'namespace' => 'ledger',
+        'endpoint' => 'https://mcp.example.test/rpc',
+    ]);
+
+    /** @var McpServer $other */
+    $other = McpServer::query()->create([
+        'name' => 'Billing', 'slug' => 'billing', 'namespace' => 'billing',
+        'endpoint' => 'https://other.example.test/rpc',
+    ]);
+
+    expect(fn () => $other->update(['namespace' => 'ledger']))->toThrow(McpDenied::class);
+
+    // Saving without touching the identity is not a collision with itself.
+    $other->refresh()->update(['name' => 'Billing renamed']);
+
+    expect($other->refresh()->name)->toBe('Billing renamed');
+});
+
+it('lets two tenants use the same namespace', function (): void {
+    foreach (['acme', 'globex'] as $tenant) {
+        McpServer::query()->create([
+            'tenant_id' => $tenant, 'name' => 'Ledger', 'slug' => 'ledger', 'namespace' => 'ledger',
+            'endpoint' => 'https://mcp.example.test/rpc',
+        ]);
+    }
+
+    expect(McpServer::acrossAllTenants()->count())->toBe(2);
 });

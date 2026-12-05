@@ -127,16 +127,50 @@ it('marks the server healthy and stamps when it last looked', function (): void 
         ->and($server->last_discovered_at)->not->toBeNull();
 });
 
-it('marks a server unhealthy and says so when it cannot be reached', function (): void {
+it('degrades a server on one failed discovery and says so', function (): void {
     $this->fake->unreachable();
 
     expect(fn () => ($this->discover)())->toThrow(McpDenied::class);
 
     $server = $this->server->refresh();
 
-    expect($server->health)->toBe(ServerHealth::Unhealthy)
+    // One failure is not a verdict. Before, a single failed discovery marked
+    // the server unhealthy and nothing but another discovery ever undid it.
+    expect($server->health)->toBe(ServerHealth::Degraded)
+        ->and($server->metadata['consecutive_failures'] ?? null)->toBe(1)
         ->and($server->health_message)->toContain('connection refused')
         ->and(AuditLog::query()->where('action', 'mcp.server_unreachable')->count())->toBe(1);
+});
+
+it('marks a server unhealthy on a second consecutive failed discovery', function (): void {
+    $this->fake->unreachable();
+
+    expect(fn () => ($this->discover)())->toThrow(McpDenied::class);
+    expect(fn () => ($this->discover)())->toThrow(McpDenied::class);
+
+    expect($this->server->refresh()->health)->toBe(ServerHealth::Unhealthy);
+});
+
+it('recovers an unhealthy server on a successful discovery and forgets its failures', function (): void {
+    $this->fake->offer('lookup_invoice')->unreachable();
+
+    expect(fn () => ($this->discover)())->toThrow(McpDenied::class);
+    expect(fn () => ($this->discover)())->toThrow(McpDenied::class);
+
+    $this->fake->unreachable(false);
+    ($this->discover)();
+
+    $server = $this->server->refresh();
+
+    expect($server->health)->toBe(ServerHealth::Healthy)
+        ->and($server->metadata['consecutive_failures'] ?? null)->toBe(0);
+
+    // The counter really did reset: one more failure is degraded, not
+    // unhealthy, so two failures a month apart never add up to a verdict.
+    $this->fake->unreachable();
+    expect(fn () => ($this->discover)())->toThrow(McpDenied::class);
+
+    expect($this->server->refresh()->health)->toBe(ServerHealth::Degraded);
 });
 
 it('marks a withdrawn tool unavailable rather than deleting it', function (): void {

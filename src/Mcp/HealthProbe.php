@@ -24,6 +24,13 @@ use Pandora\Mcp\Transport\TransportFactory;
  */
 final readonly class HealthProbe
 {
+    /**
+     * Consecutive failures after which a server is unhealthy rather than
+     * degraded. Two, so one reset connection never withdraws a server's tools
+     * and a second in a row does.
+     */
+    public const UNHEALTHY_AFTER = 2;
+
     public function __construct(
         private TransportFactory $transports,
         private AuditLogger $audit,
@@ -34,9 +41,22 @@ final readonly class HealthProbe
         try {
             $this->transports->for($server)->listTools($server);
         } catch (McpDenied $e) {
-            return $this->degrade($server, $e);
+            return $this->recordFailure($server, $e);
         }
 
+        return $this->recordSuccess($server);
+    }
+
+    /**
+     * A server answered. Whatever it had failed before is forgotten, so a
+     * server that fails once a week never accumulates its way to unhealthy.
+     *
+     * Public because discovery is also a conversation with the server, and an
+     * answer to `tools/list` there is exactly as much evidence of health as an
+     * answer to the same call here.
+     */
+    public function recordSuccess(McpServer $server): ServerHealth
+    {
         $server->update([
             'health' => ServerHealth::Healthy->value,
             'health_message' => null,
@@ -48,18 +68,18 @@ final readonly class HealthProbe
     }
 
     /**
-     * One failure is degraded; a second is unhealthy.
+     * One failure is degraded; a run of UNHEALTHY_AFTER is unhealthy.
      *
      * `Degraded` still serves its tools. It is a state that says "this has
      * failed once and we have not yet concluded anything", which is the honest
      * reading of a single reset connection.
      */
-    private function degrade(McpServer $server, McpDenied $e): ServerHealth
+    public function recordFailure(McpServer $server, McpDenied $e): ServerHealth
     {
         $metadata = $server->metadata ?? [];
         $failures = (int) ($metadata['consecutive_failures'] ?? 0) + 1;
 
-        $health = $failures >= 2 ? ServerHealth::Unhealthy : ServerHealth::Degraded;
+        $health = $failures >= self::UNHEALTHY_AFTER ? ServerHealth::Unhealthy : ServerHealth::Degraded;
 
         $server->update([
             'health' => $health->value,
