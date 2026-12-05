@@ -68,12 +68,16 @@ final readonly class StdioTransport implements McpTransportContract
         // execs directly, so nothing in these values is interpreted as a
         // separator, a pipe or a glob.
         $process = new Process([$command, ...$arguments]);
-        $process->setTimeout((float) max(1, $server->timeout_seconds));
+        $process->setTimeout((float) $server->timeoutSeconds());
         $process->setInput(json_encode([
             'jsonrpc' => '2.0',
             'id' => bin2hex(random_bytes(8)),
             'method' => $method,
-            'params' => $params,
+            // An object, never `[]`. JSON-RPC 2.0 wants a structured value and
+            // MCP methods take an object, and PHP encodes an empty array as a
+            // list -- the same defect v0.2.1 fixed in HttpTransport, which a
+            // strict stdio server rejects exactly as a strict HTTP one did.
+            'params' => $params === [] ? new \stdClass : $params,
         ], JSON_THROW_ON_ERROR)."\n");
 
         try {

@@ -89,8 +89,7 @@ final readonly class RemoteToolResolver
             throw McpDenied::notApproved($namespacedName, $agent->slug);
         }
 
-        /** @var McpTool|null $tool */
-        $tool = McpTool::query()->where('namespaced_name', $namespacedName)->first();
+        $tool = $this->single($namespacedName, $agent);
 
         if ($tool === null) {
             throw McpDenied::notApproved($namespacedName, $agent->slug);
@@ -138,6 +137,61 @@ final readonly class RemoteToolResolver
         }
 
         return new RemoteTool($tool, $server);
+    }
+
+    /**
+     * The one tool this name means for this agent, or null if it means none.
+     *
+     * `->first()` used to answer this, which on a name shared by two rows --
+     * two global servers that both claimed a namespace, before that was
+     * refused at creation -- is whichever the database returned first. A
+     * duplicate is narrowed by this agent's live approvals, and if that still
+     * leaves more than one the call is refused rather than guessed.
+     *
+     * @throws McpDenied
+     */
+    private function single(string $namespacedName, Agent $agent): ?McpTool
+    {
+        /** @var list<McpTool> $candidates */
+        $candidates = McpTool::query()
+            ->where('namespaced_name', $namespacedName)
+            ->get()
+            ->all();
+
+        if (count($candidates) <= 1) {
+            return $candidates[0] ?? null;
+        }
+
+        $approvedIds = McpToolApproval::query()
+            ->where('agent_id', $agent->getKey())
+            ->whereNull('revoked_at')
+            ->whereIn('mcp_tool_id', array_map(static fn (McpTool $tool): mixed => $tool->getKey(), $candidates))
+            ->pluck('mcp_tool_id')
+            ->all();
+
+        $approved = array_values(array_filter(
+            $candidates,
+            static fn (McpTool $tool): bool => in_array($tool->getKey(), $approvedIds, true),
+        ));
+
+        if (count($approved) === 1) {
+            return $approved[0];
+        }
+
+        $this->audit->record(
+            action: 'mcp.call_failed',
+            targetType: 'mcp_tool',
+            targetId: $namespacedName,
+            severity: 'warning',
+            metadata: [
+                'tool' => $namespacedName,
+                'agent' => $agent->slug,
+                'reason' => 'ambiguous',
+                'matches' => count($candidates),
+            ],
+        );
+
+        throw McpDenied::ambiguous($namespacedName);
     }
 
     private function enabled(): bool

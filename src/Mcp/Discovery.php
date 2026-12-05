@@ -45,6 +45,8 @@ final readonly class Discovery
      */
     public function run(McpServer $server): array
     {
+        $this->refuseSharedNamespace($server);
+
         try {
             $descriptors = $this->transports->for($server)->listTools($server);
         } catch (McpDenied $e) {
@@ -141,6 +143,33 @@ final readonly class Discovery
         );
 
         return ['discovered' => $discovered, 'changed' => $changed, 'skipped' => $skipped];
+    }
+
+    /**
+     * Refuse to discover for a global server whose namespace another global
+     * server also claims.
+     *
+     * Creation refuses this now, but rows written before it was refused may
+     * exist, and discovering for both would write two tools under every name.
+     * Nothing is written until an operator gives one of them a new namespace.
+     *
+     * @throws McpDenied
+     */
+    private function refuseSharedNamespace(McpServer $server): void
+    {
+        if ($server->tenant_id !== null) {
+            return;
+        }
+
+        $shared = McpServer::acrossAllTenants()
+            ->whereNull('tenant_id')
+            ->where('namespace', $server->namespace)
+            ->whereKeyNot($server->getKey())
+            ->exists();
+
+        if ($shared) {
+            throw McpDenied::duplicateIdentity('namespace', $server->namespace);
+        }
     }
 
     /**

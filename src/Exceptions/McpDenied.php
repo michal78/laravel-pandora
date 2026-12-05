@@ -124,6 +124,34 @@ final class McpDenied extends PandoraException
         );
     }
 
+    /**
+     * Two global servers would share a namespace or slug.
+     *
+     * Refused in the application because the unique index cannot refuse it:
+     * NULL tenant ids are distinct to every engine's unique constraint.
+     */
+    public static function duplicateIdentity(string $column, string $value): self
+    {
+        return new self(
+            "Another global MCP server already uses the {$column} [{$value}]. A {$column} must be "
+                .'unique, or the remote tools derived from it cannot be told apart.',
+            'duplicate_identity',
+        );
+    }
+
+    /**
+     * A namespaced name matched more than one tool, and nothing narrowed it to
+     * one. Refused rather than resolved to whichever row came back first.
+     */
+    public static function ambiguous(string $namespacedName): self
+    {
+        return new self(
+            "[{$namespacedName}] matches more than one discovered MCP tool. Give each server a "
+                .'unique namespace and run discovery again.',
+            'ambiguous',
+        );
+    }
+
     public static function notExposed(string $tool): self
     {
         return new self(

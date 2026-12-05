@@ -20,7 +20,9 @@ use Pandora\Providers\Credentials\CredentialManager;
  * output, and not from a `Location` header the far end sent back.
  *
  * **A timeout.** A remote server that hangs must cost one tool call, not one
- * worker. The bound comes from the server row, falling back to configuration.
+ * worker. The bound comes from the server row, falling back to
+ * `pandora.mcp.client.timeout_seconds` (`PANDORA_MCP_TIMEOUT`) when the row
+ * names none -- see `McpServer::timeoutSeconds()`.
  *
  * **A size cap.** A response is refused at the byte level before it is
  * decoded, because `json_decode` on a hostile 2GB body is the failure the cap
@@ -79,7 +81,7 @@ final readonly class HttpTransport implements McpTransportContract
 
         try {
             $response = $this->http
-                ->timeout(max(1, $server->timeout_seconds))
+                ->timeout($server->timeoutSeconds())
                 // The destination is the operator's, and it stays the
                 // operator's. Guzzle follows redirects by default, so before
                 // this line a server answering `302 Location:
