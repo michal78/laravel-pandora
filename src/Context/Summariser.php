@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pandora\Context;
 
+use Illuminate\Database\Eloquent\Builder;
 use Pandora\Conversations\Session;
 use Pandora\Memory\Enums\MemoryScope;
 use Pandora\Memory\Enums\MemorySource;
@@ -92,6 +93,7 @@ final class Summariser
     public function store(Session $session, string $summary): MemoryItem
     {
         $previous = $this->current($session);
+        $covered = $this->messageCount($session);
 
         $item = new MemoryItem([
             'scope' => MemoryScope::Conversation->value,
@@ -104,9 +106,9 @@ final class Summariser
             'provenance' => [
                 'session_id' => $session->getKey(),
                 'supersedes' => $previous?->getKey(),
-                'messages_covered' => $this->messageCount($session),
+                'messages_covered' => $covered,
             ],
-            'metadata' => ['summarised_message_count' => $this->messageCount($session)],
+            'metadata' => ['summarised_message_count' => $covered],
         ]);
 
         $item->save();
@@ -129,11 +131,7 @@ final class Summariser
         }
 
         /** @var list<Message> $messages */
-        $messages = Message::query()
-            ->where('conversation_id', $session->conversation_id)
-            ->where('session_id', $session->getKey())
-            ->whereIn('role', [MessageRole::User->value, MessageRole::Assistant->value])
-            ->where('streaming_state', StreamingState::Complete->value)
+        $messages = $this->transcriptQuery($session)
             ->orderBy('sequence')
             ->get()
             ->all();
@@ -141,9 +139,32 @@ final class Summariser
         return $messages;
     }
 
+    /**
+     * The same message set as transcript(), so the two can never disagree --
+     * which a summary's `summarised_message_count` depends on.
+     *
+     * @return Builder<Message>
+     */
+    private function transcriptQuery(Session $session): Builder
+    {
+        return Message::query()
+            ->where('conversation_id', $session->conversation_id)
+            ->where('session_id', $session->getKey())
+            ->whereIn('role', [MessageRole::User->value, MessageRole::Assistant->value])
+            ->where('streaming_state', StreamingState::Complete->value);
+    }
+
+    /**
+     * A COUNT query. This is asked on every isDue() check, and loading the
+     * whole transcript to count it made that cost grow with the conversation.
+     */
     private function messageCount(Session $session): int
     {
-        return count($this->transcript($session));
+        if ($session->conversation_id === null) {
+            return 0;
+        }
+
+        return $this->transcriptQuery($session)->count();
     }
 
     private function messagesSinceLastSummary(Session $session): int

@@ -9,6 +9,7 @@ use Illuminate\Support\Str;
 use Pandora\Audit\AuditLog;
 use Pandora\Conversations\Session;
 use Pandora\Exceptions\InvalidMemoryScope;
+use Pandora\Exceptions\MemoryNotSuggested;
 use Pandora\Memory\Enums\MemoryScope;
 use Pandora\Memory\Enums\MemorySensitivity;
 use Pandora\Memory\Enums\MemoryStatus;
@@ -166,6 +167,52 @@ it('never makes a rejected memory retrievable', function (): void {
     // re-reviewed forever.
     expect(MemoryItem::query()->count())->toBe(1)
         ->and(AuditLog::query()->where('action', 'memory.rejected')->count())->toBe(1);
+});
+
+it('refuses to approve a memory that is not awaiting review', function (): void {
+    // A rejected or expired memory must not come back to life on a stale
+    // click. approve() used to set `active` whatever the current status was.
+    $item = $this->writer->remember(
+        session: $this->session,
+        content: 'Always books the aisle seat.',
+        scope: MemoryScope::User,
+        type: MemoryType::UserFact,
+    );
+
+    $this->curator->reject($item, 'they said this is wrong');
+
+    expect(fn () => $this->curator->approve($item))->toThrow(MemoryNotSuggested::class);
+
+    $expired = $this->writer->remember(
+        session: $this->session,
+        content: 'Sits by the window.',
+        scope: MemoryScope::User,
+        type: MemoryType::UserFact,
+    );
+    MemoryItem::query()->whereKey($expired->getKey())->update(['status' => MemoryStatus::Expired->value]);
+
+    expect(fn () => $this->curator->approve($expired->refresh()))->toThrow(MemoryNotSuggested::class)
+        ->and($item->refresh()->status)->toBe(MemoryStatus::Rejected)
+        ->and($expired->refresh()->status)->toBe(MemoryStatus::Expired)
+        ->and($this->retriever->retrieve($this->scopes, MemoryQuery::for('aisle seat')))->toBe([])
+        ->and(AuditLog::query()->where('action', 'memory.approved')->count())->toBe(0);
+});
+
+it('lets only the first of two reviewers decide a suggestion', function (): void {
+    $item = $this->writer->remember(
+        session: $this->session,
+        content: 'Always books the aisle seat.',
+        scope: MemoryScope::User,
+        type: MemoryType::UserFact,
+    );
+
+    // The second reviewer still holds the stale, `suggested` copy.
+    $stale = MemoryItem::query()->findOrFail($item->getKey());
+
+    $this->curator->reject($item, 'wrong');
+
+    expect(fn () => $this->curator->approve($stale))->toThrow(MemoryNotSuggested::class)
+        ->and($item->refresh()->status)->toBe(MemoryStatus::Rejected);
 });
 
 it('does not embed a memory until it is approved', function (): void {

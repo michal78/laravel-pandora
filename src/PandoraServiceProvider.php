@@ -488,8 +488,9 @@ final class PandoraServiceProvider extends ServiceProvider
         $this->app->singleton(HashEmbeddingProvider::class, static function (Container $app): HashEmbeddingProvider {
             /** @var Config $config */
             $config = $app->make(Config::class);
-            /** @var int $dimensions */
-            $dimensions = $config->get('pandora.memory.embeddings.dimensions', 256);
+            // Cast: env() leaves `512` a string, and under strict types the
+            // constructor would reject it with a TypeError at first use.
+            $dimensions = (int) $config->get('pandora.memory.embeddings.dimensions', 256);
 
             return new HashEmbeddingProvider($dimensions);
         });
