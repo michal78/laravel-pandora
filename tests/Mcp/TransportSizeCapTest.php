@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Http;
 use Pandora\Exceptions\McpDenied;
 use Pandora\Mcp\McpServer;
 use Pandora\Mcp\Transport\HttpTransport;
+use Pandora\Tests\Support\McpHttpFake;
 
 /**
  * The response cap is enforced WHILE reading, not after.
@@ -80,14 +81,33 @@ it('refuses a declared Content-Length over the cap without reading the body', fu
 });
 
 it('still reads a body under the cap in full', function (): void {
-    Http::fake([
-        'mcp.example.test/*' => Http::response([
-            'jsonrpc' => '2.0', 'id' => '1',
-            'result' => ['tools' => [['name' => 'lookup_invoice', 'description' => 'Look up.']]],
-        ]),
-    ]);
+    Http::fake(['mcp.example.test/*' => McpHttpFake::answering(
+        ['tools' => [['name' => 'lookup_invoice', 'description' => 'Look up.']]],
+    )]);
 
     $tools = app(HttpTransport::class)->listTools($this->server);
 
     expect($tools[0]['name'] ?? null)->toBe('lookup_invoice');
+});
+
+it('applies the cap to the answer after the handshake, not only to the first response', function (): void {
+    Http::fake(['mcp.example.test/*' => McpHttpFake::answering(
+        fn () => Http::response(str_repeat('x', 4096)),
+    )]);
+
+    expect(fn () => app(HttpTransport::class)->listTools($this->server))
+        ->toThrow(McpDenied::class, 'more than 1024 bytes');
+});
+
+it('counts every event-stream byte toward the cap, skipped notifications included', function (): void {
+    // A server that answers with an event stream and then talks forever
+    // without ever answering is refused at the cap, not read to the timeout.
+    $notification = 'data: '.json_encode(['jsonrpc' => '2.0', 'method' => 'notifications/progress', 'params' => []])."\n\n";
+
+    Http::fake(['mcp.example.test/*' => McpHttpFake::answering(
+        fn () => Http::response(str_repeat($notification, 200), 200, ['Content-Type' => 'text/event-stream']),
+    )]);
+
+    expect(fn () => app(HttpTransport::class)->listTools($this->server))
+        ->toThrow(McpDenied::class, 'more than 1024 bytes');
 });

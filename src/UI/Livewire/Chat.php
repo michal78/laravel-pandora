@@ -547,9 +547,41 @@ final class Chat extends Component
         }
     }
 
+    /**
+     * What this person may do with each pending approval, keyed by id:
+     * `resolve` (approve or deny, holding `approvals.resolve`), `confirm`
+     * (confirm or decline their own confirmation), or null.
+     *
+     * Decided by ApprovalManager's own rule, so the card a requester sees
+     * matches what the manager will accept -- this used to check only the
+     * ability, and hid a requester's own confirmation from them. Which buttons
+     * are drawn is not the boundary: `approve()` goes back through the
+     * manager, under its lock, whatever the browser sent.
+     *
+     * @param Collection<int, Approval> $approvals
+     * @return array<string, 'resolve'|'confirm'|null>
+     */
+    private function approvalActions(Collection $approvals): array
+    {
+        $manager = app(ApprovalManager::class);
+        $actor = app(ActorManager::class)->current();
+        $actions = [];
+
+        foreach ($approvals as $approval) {
+            $actions[(string) $approval->getKey()] = match (true) {
+                $manager->mayResolveOnlyAsRequester($approval, $actor) => 'confirm',
+                $manager->mayResolve($approval, $actor) => 'resolve',
+                default => null,
+            };
+        }
+
+        return $actions;
+    }
+
     public function render(): View
     {
         $conversation = $this->conversation();
+        $pending = $this->pendingApprovals();
 
         return view('pandora::livewire.chat', [
             'agents' => $this->availableAgents(),
@@ -558,8 +590,8 @@ final class Chat extends Component
             'messages' => $this->messages(),
             'hasEarlierMessages' => $this->hasEarlierMessages(),
             'toolExecutions' => $this->toolExecutions(),
-            'pendingApprovals' => $this->pendingApprovals(),
-            'canResolveApprovals' => PandoraGate::allows('approvals.resolve'),
+            'pendingApprovals' => $pending,
+            'approvalActions' => $this->approvalActions($pending),
             'canViewToolIo' => PandoraGate::allows('tools.io.view'),
             'run' => $this->activeRun(),
             'pollIntervalMs' => LiveUpdates::pollIntervalMs(),

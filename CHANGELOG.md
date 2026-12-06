@@ -55,6 +55,12 @@ permissions that were missing and now apply.
   into memory and measured afterwards. A declared `Content-Length` over `max_response_bytes` is now
   refused without reading. Otherwise the body is streamed in 8 KB chunks and dropped as soon as it
   passes the cap.
+- **A requester can no longer widen their own confirmation into a standing approval.**
+  `ApprovalManager` accepted a confirmation-kind approval from the person who asked for it, at any
+  scope. A `run` or `remembered` decision is reused by `coveringApproval()`, which matches on tool
+  and requester and not on kind. So a requester could confirm "remember" and pre-approve a later
+  approval-kind pause for the same tool, which they are not allowed to decide. A requester without
+  `approvals.resolve` now resolves only with scope `once`. (`Security/ConfirmationResolutionUiTest`)
 - **Automation and event-binding runs carry their autonomy level from the moment they exist.**
   `autonomy_level` and `automation_id` used to be stamped on the run after `dispatch()`/`run()`
   returned. On the `sync` queue driver, and under `pandora:automation:run --sync`, the whole tool
@@ -347,6 +353,23 @@ permissions that were missing and now apply.
   returning `''`.
 - **`ApprovalsIndex::approve()` refuses an unknown scope** with a message. It used to throw a
   `ValueError` (HTTP 500).
+- **The MCP client speaks the lifecycle.** Neither transport sent `initialize`: each sent one bare
+  request and took whatever came back as the answer, so spec-compliant servers refused every call.
+  Each call is now a short session: `initialize` (protocol `2025-06-18`; `2025-03-26` and
+  `2024-11-05` are accepted when a server answers with them), `notifications/initialized`, the
+  request, and a `DELETE` when the server issued an `Mcp-Session-Id`. Later messages carry the
+  negotiated `MCP-Protocol-Version` and the session id. Responses are matched by JSON-RPC id, so
+  notifications and server-side requests are stepped over. HTTP reads `text/event-stream` answers
+  as well as JSON, under the same size cap, which counts skipped events. stdio is newline-delimited,
+  ignores stderr, caps each line, and fails at once, quoting the stderr tail, when the process exits
+  without answering. A server that answers with a version Pandora doesn't speak is refused.
+  (`Mcp/HandshakeTest`, against a strict stub server in `tests/Fixtures/Mcp/`)
+- **The requester sees Confirm and Decline on their own confirmation.** The chat card and the
+  Approvals page drew buttons only for holders of `approvals.resolve`, so a run asking its own
+  user "did you mean that?" waited for an administrator or for expiry. Both pages now ask
+  `ApprovalManager::mayResolve()` and `mayResolveOnlyAsRequester()`.
+- **`Feature/VersionTest` reads the version with the release workflow's own pattern**, so a
+  `## v1.0.0-rc.1` heading is compared whole with `Pandora::VERSION`, not as `1.0.0`.
 - **Saving an automation's Overview tab as a user without `prompts.view`** no longer blanks the
   prompt.
 - **The `FakeMcpServer` docblock** shows the binding that takes effect (`HttpTransport` /
@@ -532,6 +555,20 @@ deployment could have relied on.
     delayed until the word it ends in is complete (bounded at 2048 characters). Consumers that
     concatenate deltas get the same text, redacted. The final text still comes from the database on
     `assistant.completed`, unredacted.
+32. **MCP: every remote call is now three or four HTTP requests**, not one: `initialize`,
+    `notifications/initialized`, the call, and a `DELETE` if the server issued a session id. The
+    timeout applies to each. A server that only worked because it skipped the handshake still works.
+    A server that rejects the client's `initialize`, or answers with an unsupported protocol
+    version, is now refused with `call_failed`. The old HTTP+SSE transport (2024-11-05, a GET
+    stream announcing a separate POST endpoint) is not spoken. Point `sse` rows at a Streamable HTTP
+    endpoint.
+33. **MCP stdio servers must frame messages one per line**, as the spec requires, and should log to
+    stderr. A server that printed one pretty-printed JSON document to stdout no longer parses.
+34. **Confirmations: a requester may confirm only once.** Calling `ApprovalManager::approve()` with
+    scope `run` or `remembered` as the requester of a confirmation, without `approvals.resolve`,
+    now throws `AuthorizationDenied`. If you override `pandora::livewire.chat` or
+    `pandora::livewire.approvals-index`, re-publish them for the requester's Confirm and Decline
+    buttons.
 
 
 ## v0.2.2 — 2026-12-05

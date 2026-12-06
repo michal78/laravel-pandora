@@ -50,7 +50,7 @@
                                 {{ $approval->isPending() ? $approval->expires_at->diffForHumans() : '—' }}
                             </td>
                             <td>
-                                @if ($approval->isPending() && $canResolve)
+                                @if (($actions[(string) $approval->getKey()] ?? null) !== null)
                                     <button type="button" class="pd-btn pd-btn-sm"
                                             wire:click="select('{{ $approval->getKey() }}')">
                                         Review
@@ -107,6 +107,22 @@
                                                   class="pd-input" rows="2"
                                                   wire:model="comment"></textarea>
 
+                                        @if (($actions[(string) $approval->getKey()] ?? null) === 'confirm')
+                                            <div class="pd-row">
+                                                <button type="button" class="pd-btn pd-btn-primary pd-btn-sm"
+                                                        wire:click="approve('{{ $approval->getKey() }}', 'once')">
+                                                    Confirm
+                                                </button>
+                                                <button type="button" class="pd-btn pd-btn-danger pd-btn-sm"
+                                                        wire:click="deny('{{ $approval->getKey() }}')">
+                                                    Decline
+                                                </button>
+                                                <button type="button" class="pd-btn pd-btn-sm"
+                                                        wire:click="select(null)">
+                                                    Cancel
+                                                </button>
+                                            </div>
+                                        @else
                                         <div class="pd-row">
                                             <button type="button" class="pd-btn pd-btn-primary pd-btn-sm"
                                                     wire:click="approve('{{ $approval->getKey() }}', 'once')">
@@ -131,6 +147,7 @@
                                                 Cancel
                                             </button>
                                         </div>
+                                        @endif
                                     </div>
                                 </td>
                             </tr>
