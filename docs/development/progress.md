@@ -9,7 +9,7 @@ claimed to pass were run; output is quoted where it matters.
 
 One branch, `release/v1-readiness`, aimed at taking Phase 9 as close to 1.0 as one PR can. Every
 source file was read; each module was then audited against the open criteria and against its own
-docs. **31 of 34 criteria**; 22 and 23 wait on a green GitHub run, 34 on a person.
+docs. **33 of 34 criteria**: 22 and 23 were accepted on PR #28's green GitHub run; 34 waits on a person.
 
 ```
 vendor/bin/pest (sqlite)   -> see the PR; every new test was run with its fix reverted and failed

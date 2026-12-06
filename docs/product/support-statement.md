@@ -19,15 +19,13 @@ At `1.0.0` the public API becomes a promise. Breaking changes will need a major 
 fifteen threats in `docs/architecture/security-model.md` has a test that fails when its mitigation
 is removed.** That was finished in v0.1.4.
 
-**Where the phase stands.** 31 of 34 criteria are accepted
-(`docs/development/phase-9-acceptance.md`). Three remain:
+**Where the phase stands.** 33 of 34 criteria are accepted
+(`docs/development/phase-9-acceptance.md`). 22 and 23 (skip counts asserted, the full matrix
+green) were accepted on a green GitHub run of every leg. One remains:
 
-- **22 and 23** (skip counts asserted, the full matrix green) are implemented: the JUnit assertion
-  script, `CiRequirements` and the driver check. Neither is ticked until a run on GitHub shows every
-  leg green, because no server-database or MinIO leg could be run where they were built.
 - **34** is a walkthrough that a person drives. Nothing on this branch can tick it.
 
-A green matrix on GitHub takes the phase to 33 of 34. The human walkthrough is the last criterion, and `1.0.0` waits for it.
+The human walkthrough is the last criterion, and `1.0.0` waits for it.
 
 ## Supported
 
