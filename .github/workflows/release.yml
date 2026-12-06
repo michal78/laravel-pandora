@@ -49,7 +49,7 @@ jobs:
           # at whitespace or end of line, so a heading the pattern only half
           # understands (`## v1.0.0+build`, `## v1.0.0rc1`) fails loudly here
           # rather than releasing a prefix of itself.
-          version="$(grep -m1 -oP '^## v\K[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?(?=\s|$)' CHANGELOG.md || true)"
+          version="$(grep -m1 -oP '^## v\K[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(?=\s|$)' CHANGELOG.md || true)"
           first="$(grep -m1 -oP '^## v[0-9].*' CHANGELOG.md || true)"
 
           if [ -z "$version" ]; then

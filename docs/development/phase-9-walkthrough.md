@@ -1499,7 +1499,7 @@ cd "$SCRATCH"
 sed -i '0,/^## Unreleased$/s//## v1.0.0-rc.1 — 2026-12-31/' CHANGELOG.md
 
 # The workflow's `read` step, verbatim:
-version="$(grep -m1 -oP '^## v\K[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?(?=\s|$)' CHANGELOG.md || true)"
+version="$(grep -m1 -oP '^## v\K[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(?=\s|$)' CHANGELOG.md || true)"
 first="$(grep -m1 -oP '^## v[0-9].*' CHANGELOG.md || true)"
 echo "version=[$version]"; echo "first=[$first]"
 case "$first" in "## v$version" | "## v$version "*) echo parses ;; *) echo 'does not parse' ;; esac

@@ -76,7 +76,10 @@
                                             </div>
                                         @endif
 
-                                        @if (! empty($approval->proposed_modifications))
+                                        @if (! empty($approval->proposed_modifications) && ! $canViewIo)
+                                            {{-- Values are tool I/O; the fields alone say a policy acted. --}}
+                                            <p class="pd-faint">A policy changed these arguments: <span class="pd-mono">{{ implode(', ', array_map(static fn ($change) => (string) ($change['field'] ?? '?'), (array) $approval->proposed_modifications)) }}</span></p>
+                                        @elseif (! empty($approval->proposed_modifications))
                                             <div>
                                                 <h4 class="pd-h4">A policy changed these arguments</h4>
                                                 <table class="pd-table pd-table-tight">

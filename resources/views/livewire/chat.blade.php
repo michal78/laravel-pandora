@@ -218,7 +218,10 @@
                         </x-pandora::badge>
                     </div>
 
-                    @if (! empty($approval->proposed_modifications))
+                    @if (! empty($approval->proposed_modifications) && ! $canViewToolIo)
+                        {{-- Values are tool I/O; the fields alone say a policy acted. --}}
+                        <p class="pd-faint">A policy changed these arguments: <span class="pd-mono">{{ implode(', ', array_map(static fn ($change) => (string) ($change['field'] ?? '?'), (array) $approval->proposed_modifications)) }}</span></p>
+                    @elseif (! empty($approval->proposed_modifications))
                         <table class="pd-table pd-table-tight">
                             <thead>
                                 <tr><th>Field</th><th>Requested</th><th>Will run as</th></tr>

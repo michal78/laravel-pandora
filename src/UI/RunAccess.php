@@ -6,6 +6,7 @@ namespace Pandora\UI;
 
 use Illuminate\Contracts\Auth\Access\Authorizable;
 use Pandora\Conversations\Conversation;
+use Pandora\Core\Actor\ActorContext;
 use Pandora\Runs\Run;
 
 /**
@@ -22,6 +23,10 @@ use Pandora\Runs\Run;
  * - `pandora.runs.trace.view` sees every run. It is the administrative trace
  *   ability, and an operator investigating an incident needs the whole set.
  * - The run's own actor sees it -- the person the agent was acting for.
+ * - A delegated child run is visible to whoever may see its parent. The
+ *   delegator creates children with no conversation on purpose, so without
+ *   this a child of a private conversation's run fell through to the next
+ *   rule and was visible to everyone the parent was hidden from.
  * - A run with no conversation (an automation, an API call, a webhook) is
  *   visible to any `access` holder, exactly as the runs list shows it.
  * - A run in a conversation is visible to that conversation's creator and
@@ -37,6 +42,21 @@ final class RunAccess
     {
         if (PandoraGate::allows('runs.trace.view') || self::isOwnRun($run)) {
             return true;
+        }
+
+        // A child answers to its root. Walked iteratively and bounded by
+        // `Run::ancestors()`, so a corrupt parent chain cannot loop.
+        if ($run->parent_run_id !== null) {
+            $ancestors = $run->ancestors();
+            $root = end($ancestors);
+
+            if ($root === false || $root->parent_run_id !== null) {
+                // The chain is broken or deeper than the walk: refuse rather
+                // than fall through to the conversationless rule.
+                return false;
+            }
+
+            return self::canView($root);
         }
 
         if ($run->conversation_id === null) {
@@ -81,8 +101,11 @@ final class RunAccess
     /**
      * The signed-in user as the [type, id] pair runs and conversations record.
      *
-     * The same shape `ActorContext::forUser()` produces, read from the guard
-     * Pandora is configured to use.
+     * Produced BY `ActorContext::forUser()`, read from the guard Pandora is
+     * configured to use. Runs and conversations record the actor that call
+     * builds (`getKey()`), so this must ask the same question: a host whose
+     * auth identifier is not its primary key would otherwise fail ownership
+     * of its own runs here while Chat accepted them.
      *
      * @return array{0: string, 1: string}|null
      */
@@ -94,6 +117,8 @@ final class RunAccess
             return null;
         }
 
-        return [$user::class, (string) $user->getAuthIdentifier()];
+        $actor = ActorContext::forUser($user);
+
+        return $actor->id === null ? null : [$actor->type, $actor->id];
     }
 }

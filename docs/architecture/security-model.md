@@ -123,9 +123,11 @@ there is no settings page (ADR-0018). `pandora.audit.view` gates reading the aud
 **Runs (`Pandora\UI\RunAccess`).** `pandora.access` opens the control center; it does not open every
 run. A run is visible to holders of `pandora.runs.trace.view`, to the run's own actor, and — if it
 belongs to a conversation — to that conversation's creator and participants, the same rule the chat
-page applies. A run with no conversation (automation, webhook, code) is visible to any `access`
-holder, as the runs list shows it. Cancelling is narrower: the run's own actor or
-`runs.trace.view`. Tool arguments and results in the trace need `pandora.tools.io.view`; step errors
+page applies. A delegated child is visible to whoever may see the root of its tree, and a child
+whose parent chain is broken is refused. A run with no conversation (automation, webhook, code)
+that is not a child is visible to any `access` holder, as the runs list shows it. Cancelling is narrower: the run's own actor or
+`runs.trace.view`. Tool arguments and results in the trace need `pandora.tools.io.view`, and so
+do the values of a policy's argument rewrite (on the trace, the chat card and the Approvals page); step errors
 and raw metadata need `runs.trace.view`. The run broadcast channel is stricter still: a
 conversation-less run is refused to anyone but its actor and `runs.trace.view` holders.
 Verified by `Security/RunAccessTest`.

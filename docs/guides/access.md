@@ -33,7 +33,7 @@ sensitive.
 | `pandora.usage.view` | allowed | The usage page (tokens) |
 | `pandora.costs.view` | denied | Cost figures on the usage page and the agent Usage tab |
 | `pandora.prompts.view` | denied | Reading **and** writing agent instructions and automation prompts |
-| `pandora.tools.io.view` | denied | Tool arguments and results on chat, approval and run pages; tool schemas on the tools page |
+| `pandora.tools.io.view` | denied | Tool arguments and results on chat, approval and run pages, including the before and after values of arguments a policy rewrote (without it, only the changed field names show); tool schemas on the tools page |
 | `pandora.runs.trace.view` | denied | Every run, raw provider metadata, step error details, and cancelling other people's runs |
 | `pandora.approvals.resolve` | denied | Approving and denying tool calls |
 | `pandora.agents.manage` | denied | Creating, editing and deleting agents; attaching a workspace |
@@ -58,7 +58,7 @@ Every page below needs `pandora.access` unless the row says otherwise.
 | Page | To open it | Inside it |
 |---|---|---|
 | `/pandora` (dashboard) | `access` | |
-| `/pandora/chat` | `access` + `chat` | Only your own conversations are listed. Opening one needs you to be its creator or a participant. Approval buttons need `approvals.resolve`; tool I/O needs `tools.io.view`. See [per-agent chat](#per-agent-chat). |
+| `/pandora/chat` | `access` + `chat` | Only your own conversations are listed. Opening one needs you to be its creator or a participant. Approval buttons need `approvals.resolve`, except Confirm and Decline on a confirmation you asked for yourself; tool I/O needs `tools.io.view`. See [per-agent chat](#per-agent-chat). |
 | `/pandora/agents`, `/pandora/agents/{agent}` | `access` | Editing needs `agents.manage`. Instructions need `prompts.view`, and editing them needs both. Costs need `costs.view`. Binding channels needs `channels.manage`. See [agents](agents.md). |
 | `/pandora/automations`, `/pandora/automations/{automation}` | `access` | Changes need `automations.manage`. The prompt needs `prompts.view`. Without it the prompt is not sent to the browser, and saving leaves it untouched. |
 | `/pandora/runs` | `access` | Lists runs in the tenant. Cancel follows the [run rule](#runs). |
@@ -89,9 +89,14 @@ so they are absent from the snapshot sent to the browser.
 
 1. You hold `pandora.runs.trace.view`. You see every run in the tenant.
 2. You are the run's actor, the person the agent acted for.
-3. The run has no conversation (an automation, an API call, a webhook). Any
+3. The run is a delegated child. It answers to the run at the top of its tree:
+   you see it exactly when you may see that run. Children are created with no
+   conversation, so without this rule a child of a private conversation's run
+   would fall under the next one. A child whose parent chain is broken is
+   refused.
+4. The run has no conversation (an automation, an API call, a webhook). Any
    `access` holder may see it, as the runs list shows it.
-4. The run belongs to a conversation, and you are that conversation's creator
+5. The run belongs to a conversation, and you are that conversation's creator
    or a participant. This is the same rule the chat page applies.
 
 Anyone else gets 403. `runId` is locked on the component, so it cannot be

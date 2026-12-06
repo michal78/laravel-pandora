@@ -182,7 +182,18 @@
                                 the model asked for is exactly the thing a person
                                 reading a trace needs to see without looking.
                             --}}
-                            @if (! empty($step->payload['argument_diff']))
+                            {{--
+                                The values on both sides of a diff are tool
+                                arguments, so they are tool I/O. Without
+                                `tools.io.view` the reader still learns THAT a
+                                policy rewrote the call, and which fields.
+                            --}}
+                            @if (! empty($step->payload['argument_diff']) && ! $canViewToolIo)
+                                <div class="pd-faint" style="margin-top: var(--pd-space-2)">
+                                    Arguments changed by policy:
+                                    <span class="pd-mono">{{ implode(', ', array_map(static fn ($change) => (string) ($change['field'] ?? '?'), (array) $step->payload['argument_diff'])) }}</span>
+                                </div>
+                            @elseif (! empty($step->payload['argument_diff']))
                                 <div class="pd-stack" style="margin-top: var(--pd-space-2)">
                                     <h4 class="pd-h4">Arguments changed by policy</h4>
                                     <table class="pd-table pd-table-tight">
@@ -208,7 +219,7 @@
                                 approval pages. The rest of the payload -- which
                                 tool, which layer decided, why -- stays visible.
                             --}}
-                            @php($payload = $canViewToolIo ? $step->payload : \Illuminate\Support\Arr::except($step->payload ?? [], ['arguments', 'result']))
+                            @php($payload = $canViewToolIo ? $step->payload : \Illuminate\Support\Arr::except($step->payload ?? [], ['arguments', 'result', 'argument_diff']))
                             @if ($payload)
                                 <details class="pd-details">
                                     <summary>Payload</summary>

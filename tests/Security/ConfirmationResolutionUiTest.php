@@ -227,3 +227,37 @@ it('refuses the requester a confirmation scope that outlives the call', function
     expect(Approval::query()->findOrFail($approval->getKey())->status)->toBe(ApprovalStatus::Pending)
         ->and(RefundOrderTool::$refunds)->toBe([]);
 })->with(['run', 'remembered']);
+
+it('shows which fields a policy changed, but not their values, to a requester without tools.io.view', function (): void {
+    // The before and after of a policy rewrite are tool arguments, so tool
+    // I/O: both pages already hid the arguments themselves behind
+    // `tools.io.view`, and drew the diff of them in full regardless.
+    $approval = pausedForConfirmation($this);
+    $approval->forceFill(['proposed_modifications' => [
+        ['field' => 'amount_minor', 'from' => 'DIFF-FROM-SENTINEL', 'to' => 'DIFF-TO-SENTINEL'],
+    ]])->save();
+
+    $this->actingAs($this->toolUser());
+
+    Livewire::test(Chat::class, ['conversation' => (string) $this->conversation->getKey()])
+        ->assertSee('amount_minor')
+        ->assertDontSee('DIFF-FROM-SENTINEL')
+        ->assertDontSee('DIFF-TO-SENTINEL');
+
+    Livewire::test(ApprovalsIndex::class)
+        ->call('select', (string) $approval->getKey())
+        ->assertSee('amount_minor')
+        ->assertDontSee('DIFF-FROM-SENTINEL')
+        ->assertDontSee('DIFF-TO-SENTINEL');
+
+    Gate::define('pandora.tools.io.view', static fn (): bool => true);
+
+    Livewire::test(Chat::class, ['conversation' => (string) $this->conversation->getKey()])
+        ->assertSee('DIFF-FROM-SENTINEL')
+        ->assertSee('DIFF-TO-SENTINEL');
+
+    Livewire::test(ApprovalsIndex::class)
+        ->call('select', (string) $approval->getKey())
+        ->assertSee('DIFF-FROM-SENTINEL')
+        ->assertSee('DIFF-TO-SENTINEL');
+});

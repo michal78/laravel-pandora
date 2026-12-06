@@ -31,6 +31,13 @@ it('reads a bare heading with nothing after the version', function (): void {
     expect(ChangelogVersion::parse(changelogWith('## v1.0.0-rc.2')))->toBe('1.0.0-rc.2');
 });
 
+it('reads a pre-release whose identifiers contain hyphens, as SemVer allows', function (string $heading, string $version): void {
+    expect(ChangelogVersion::parse(changelogWith($heading)))->toBe($version);
+})->with([
+    'hyphen inside a dotted identifier' => ['## v1.0.0-rc-test.1 — 2026-12-10', '1.0.0-rc-test.1'],
+    'hyphen inside a single identifier' => ['## v1.0.0-alpha-beta — 2026-12-10', '1.0.0-alpha-beta'],
+]);
+
 it('refuses a heading the workflow refuses rather than stepping over it', function (string $heading): void {
     // The workflow fails on these; a parser that fell through to the older
     // `## v0.1.0` heading below would hold VERSION to a release already cut.

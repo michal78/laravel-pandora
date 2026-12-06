@@ -25,6 +25,12 @@ final class SseEventBuffer
     /**
      * Take a chunk; return the data of every event it completed, in order.
      *
+     * Lines end in LF, CRLF or a lone CR, as the SSE format allows. A CR that
+     * ends the chunk is held back: it is a line ending either way, but whether
+     * the next chunk's first byte is the LF of a CRLF is not known yet, and
+     * consuming it twice would read one line ending as two -- an empty line,
+     * which ends an event early.
+     *
      * @return list<string>
      */
     public function push(string $chunk): array
@@ -32,9 +38,16 @@ final class SseEventBuffer
         $this->pending .= $chunk;
         $completed = [];
 
-        while (($newline = strpos($this->pending, "\n")) !== false) {
-            $line = rtrim(substr($this->pending, 0, $newline), "\r");
-            $this->pending = substr($this->pending, $newline + 1);
+        while (($end = strcspn($this->pending, "\r\n")) < strlen($this->pending)) {
+            $terminator = $this->pending[$end];
+
+            if ($terminator === "\r" && $end + 1 === strlen($this->pending)) {
+                break; // a CR at the very end: wait for the next byte
+            }
+
+            $length = $terminator === "\r" && $this->pending[$end + 1] === "\n" ? 2 : 1;
+            $line = substr($this->pending, 0, $end);
+            $this->pending = substr($this->pending, $end + $length);
 
             $event = $this->line($line);
 
@@ -52,8 +65,14 @@ final class SseEventBuffer
     public function finish(): ?string
     {
         if ($this->pending !== '') {
-            $this->line(rtrim($this->pending, "\r"));
+            // A held-back CR is a line ending; the line before it, if any,
+            // still counts.
+            $event = $this->line(rtrim($this->pending, "\r"));
             $this->pending = '';
+
+            if ($event !== null) {
+                return $event;
+            }
         }
 
         return $this->dispatch();

@@ -55,6 +55,20 @@ permissions that were missing and now apply.
   into memory and measured afterwards. A declared `Content-Length` over `max_response_bytes` is now
   refused without reading. Otherwise the body is streamed in 8 KB chunks and dropped as soon as it
   passes the cap.
+- **A delegated child run is only as visible as its parent.** Children are created with no
+  conversation, and the run page showed a conversation-less run to every `access` holder, so the
+  delegated trace of a private conversation's run was open to users the parent was hidden from. A
+  child now answers to the root of its tree, and a broken parent chain is refused.
+  (`Security/RunAccessTest`)
+- **A delegated child gets a remote tool only if it is the same tool the parent holds.** The
+  intersection compared remote tools by name. Under a legacy shared namespace, a parent approved for
+  server A's `ledger-lookup_invoice` and a child approved for server B's handed the child the name,
+  and the child then called B. A remote name now survives only if both agents' approvals point at
+  exactly one tool, and the same one. (`Security/DelegatedRemoteToolIdentityTest`)
+- **Policy-rewritten argument values are tool I/O.** The run trace, the chat card and the Approvals
+  page hid tool arguments behind `tools.io.view` but showed a policy's before and after values of
+  them to anyone. Without the ability they now show only which fields changed.
+  (`Security/RunAccessTest`, `Security/ConfirmationResolutionUiTest`)
 - **A requester can no longer widen their own confirmation into a standing approval.**
   `ApprovalManager` accepted a confirmation-kind approval from the person who asked for it, at any
   scope. A `run` or `remembered` decision is reused by `coveringApproval()`, which matches on tool
@@ -364,6 +378,13 @@ permissions that were missing and now apply.
   ignores stderr, caps each line, and fails at once, quoting the stderr tail, when the process exits
   without answering. A server that answers with a version Pandora doesn't speak is refused.
   (`Mcp/HandshakeTest`, against a strict stub server in `tests/Fixtures/Mcp/`)
+- **The run page recognises a user's own runs when their auth identifier is not their key.** Runs
+  record the actor's `getKey()` and the page compared `getAuthIdentifier()`, so such a user could not
+  cancel their own run, or open their own conversations' runs, while Chat let them.
+- **The release workflow accepts hyphens inside pre-release identifiers**, as SemVer does:
+  `## v1.0.0-rc-test.1` was refused instead of cutting a pre-release.
+- **MCP event streams framed with lone CRs are read.** The buffer split lines on LF only, so a valid
+  CR-framed answer produced no events.
 - **The requester sees Confirm and Decline on their own confirmation.** The chat card and the
   Approvals page drew buttons only for holders of `approvals.resolve`, so a run asking its own
   user "did you mean that?" waited for an administrator or for expiry. Both pages now ask
@@ -569,6 +590,11 @@ deployment could have relied on.
     now throws `AuthorizationDenied`. If you override `pandora::livewire.chat` or
     `pandora::livewire.approvals-index`, re-publish them for the requester's Confirm and Decline
     buttons.
+35. **Delegated runs, and policy diffs, are narrower.** A user who opened delegated child runs
+    through the runs list without seeing the parent now gets 403. Users without `tools.io.view` see
+    only the field names of a policy's argument rewrite. If you override
+    `pandora::livewire.run-detail`, `chat` or `approvals-index`, re-publish them, or apply the same
+    `tools.io.view` check to `argument_diff` / `proposed_modifications` yourself.
 
 
 ## v0.2.2 — 2026-12-05
