@@ -160,3 +160,30 @@ it('does not count a probe that cannot tell as a failure', function (): void {
     expect(monitor()->isUsable('laravel-ai'))->toBeTrue()
         ->and(monitor()->status('laravel-ai')->status)->not->toBe('degraded');
 });
+
+it('clears the degradation unknown probes caused before the upgrade, and nothing else', function (): void {
+    config()->set('pandora.providers.health.failure_threshold', 3);
+    $monitor = app(ProviderHealthMonitor::class);
+
+    // What the old record() did with an `unknown` probe: a failure whose
+    // reason is the status itself. Three of them degraded the provider.
+    foreach (range(1, 3) as $_) {
+        $monitor->recordFailure('laravel-ai-primary', 'unknown');
+    }
+
+    // A genuine outage on another provider, which must survive the upgrade.
+    foreach (range(1, 3) as $_) {
+        $monitor->recordFailure('anthropic-primary', 'HTTP 503 from upstream');
+    }
+
+    expect($monitor->isUsable('laravel-ai-primary'))->toBeFalse()
+        ->and($monitor->isUsable('anthropic-primary'))->toBeFalse();
+
+    $migration = require __DIR__.'/../../database/migrations/0001_01_01_000032_clear_probe_induced_provider_degradation.php';
+    $migration->up();
+
+    expect($monitor->isUsable('laravel-ai-primary'))->toBeTrue()
+        ->and($monitor->status('laravel-ai-primary')->status)->toBe('unknown')
+        ->and($monitor->isUsable('anthropic-primary'))->toBeFalse()
+        ->and($monitor->status('anthropic-primary')->message)->toBe('HTTP 503 from upstream');
+});

@@ -387,8 +387,10 @@ permissions that were missing and now apply.
 - **A delegated call is audited as executed only when the child has succeeded.** `ExecuteToolCall`
   recorded `tool.executed` the moment it handed the call to the child, so a consumer of that action
   was told the work had succeeded before the child had started, and a failed child was never
-  recorded as `tool.failed`. The hand-off is now `tool.delegated`, and `DelegationCompleter`
-  records `tool.executed` or `tool.failed` when the child ends. (`Delegation/LifecycleTest`)
+  recorded as `tool.failed`. The hand-off is now `tool.delegated`, written by `Delegator` before
+  the child is dispatched (so on a synchronous queue it still precedes the outcome), and
+  `DelegationCompleter` records `tool.executed` or `tool.failed` when the child ends.
+  (`Delegation/LifecycleTest`)
 - **The run page recognises a user's own runs when their auth identifier is not their key.** Runs
   record the actor's `getKey()` and the page compared `getAuthIdentifier()`, so such a user could not
   cancel their own run, or open their own conversations' runs, while Chat let them.
@@ -427,7 +429,10 @@ permissions that were missing and now apply.
   semantics as the other switches. (`Security/StrictTenancyTest`)
 - **An `unknown` health probe no longer counts as a failure.** The `laravel-ai` adapter always
   reports unknown, so every `laravel-ai` connection degraded after a few probes and the router
-  refused it. (`Providers/ProviderHealthTest`)
+  refused it. Migration `000032` resets the rows those probes already degraded (recognisable by
+  the recorded reason `unknown`), which would otherwise stay refused, since a degraded provider is
+  never called and so never recovers. Rows degraded by a real failure are left alone.
+  (`Providers/ProviderHealthTest`)
 - **The MCP namespace error names the separator.** It told an operator dashes were allowed about a
   namespace refused for containing one.
 - **The chat stayed subscribed to the first conversation.** Livewire registers Echo listeners only
@@ -617,6 +622,9 @@ deployment could have relied on.
 37. **Audit consumers: a delegated call now logs `tool.delegated` when it is handed off**, and
     `tool.executed` or `tool.failed` when the child ends, instead of `tool.executed` at hand-off.
     If you counted `tool.executed` with `awaiting_delegate: true`, count `tool.delegated` instead.
+38. **Run `php artisan migrate`** for `000032`, which clears provider degradation caused by
+    `unknown` health probes. It only touches rows whose last recorded failure reason is the literal
+    `unknown`.
 
 ## v0.2.2 — 2026-12-05
 

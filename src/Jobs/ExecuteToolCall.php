@@ -151,7 +151,7 @@ final class ExecuteToolCall implements ShouldQueue
             // `waiting_for_tool` holding no job. The child's terminal state is
             // what eventually closes this row -- see DelegationCompleter.
             if ($result->awaitsDelegate()) {
-                $this->awaitDelegate($execution, $result, $steps, $run, $audit);
+                $this->awaitDelegate($execution, $result, $steps, $run);
 
                 return;
             }
@@ -213,7 +213,6 @@ final class ExecuteToolCall implements ShouldQueue
         ToolResult $result,
         RunStepRecorder $steps,
         Run $run,
-        AuditLogger $audit,
     ): void {
         // The child may already have finished -- instantly, on a synchronous
         // queue -- and `DelegationCompleter` may already have closed this row
@@ -241,23 +240,6 @@ final class ExecuteToolCall implements ShouldQueue
                 'child_run_id' => $result->delegatedRunId,
             ],
             label: $result->content,
-        );
-
-        // Not `tool.executed`: nothing has executed yet. The call is handed to
-        // a child run, and only `DelegationCompleter` knows how it ended --
-        // it records `tool.executed` or `tool.failed` when it closes the row.
-        // Recording success here told every consumer of that action the work
-        // had succeeded before the child had even started.
-        $audit->record(
-            action: 'tool.delegated',
-            targetType: ToolExecution::class,
-            targetId: (string) $execution->getKey(),
-            runId: (string) $run->getKey(),
-            metadata: [
-                'tool' => $execution->tool_name,
-                'child_run_id' => $result->delegatedRunId,
-                'awaiting_delegate' => true,
-            ],
         );
     }
 

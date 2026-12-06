@@ -129,6 +129,24 @@ final class Delegator
             ],
         );
 
+        // The parent's call is handed off -- recorded HERE, before the child
+        // is queued, for the same reason the row is marked outstanding first:
+        // on a synchronous queue the child finishes inside the dispatch below,
+        // and `DelegationCompleter` records the call's outcome (`tool.executed`
+        // or `tool.failed`) as it does. A hand-off written after that would
+        // put the outcome before the hand-off in the audit trail.
+        $this->audit->record(
+            action: 'tool.delegated',
+            targetType: ToolExecution::class,
+            targetId: (string) $execution->getKey(),
+            runId: (string) $parent->getKey(),
+            metadata: [
+                'tool' => $execution->tool_name,
+                'child_run_id' => (string) $child->getKey(),
+                'awaiting_delegate' => true,
+            ],
+        );
+
         $this->states->transition($child, RunState::Queued);
 
         StartAgentRun::dispatch(

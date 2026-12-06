@@ -133,7 +133,18 @@ it('audits the delegation starting and completing', function (): void {
 it('audits a delegated call as delegated, then as executed only once the child has succeeded', function (): void {
     // `tool.executed` used to be written the moment the call was handed to
     // the child, so its consumers were told the work had succeeded before the
-    // child had started. It now waits for the child.
+    // child had started. It now waits for the child -- and the hand-off is
+    // written before the child is dispatched, because on this (synchronous)
+    // queue the child finishes, and its outcome is recorded, inside the
+    // dispatch. The order of writes is captured as they happen: two entries in
+    // the same second cannot be ordered from the table.
+    $written = [];
+    AuditLog::created(static function (AuditLog $entry) use (&$written): void {
+        if ($entry->target_type === ToolExecution::class) {
+            $written[] = $entry->action;
+        }
+    });
+
     $this->makeDelegationPair();
 
     $this->fakeProvider()
@@ -152,6 +163,13 @@ it('audits a delegated call as delegated, then as executed only once the child h
         ->and($forCall('tool.executed')->count())->toBe(1)
         ->and($forCall('tool.failed')->count())->toBe(0)
         ->and($forCall('tool.executed')->firstOrFail()->metadata['delegated'] ?? null)->toBeTrue();
+
+    $lifecycle = array_values(array_filter(
+        $written,
+        static fn (string $action): bool => in_array($action, ['tool.delegated', 'tool.executed', 'tool.failed'], true),
+    ));
+
+    expect($lifecycle)->toBe(['tool.delegated', 'tool.executed']);
 });
 
 /**
