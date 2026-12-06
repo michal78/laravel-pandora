@@ -243,8 +243,13 @@ final class ExecuteToolCall implements ShouldQueue
             label: $result->content,
         );
 
+        // Not `tool.executed`: nothing has executed yet. The call is handed to
+        // a child run, and only `DelegationCompleter` knows how it ended --
+        // it records `tool.executed` or `tool.failed` when it closes the row.
+        // Recording success here told every consumer of that action the work
+        // had succeeded before the child had even started.
         $audit->record(
-            action: 'tool.executed',
+            action: 'tool.delegated',
             targetType: ToolExecution::class,
             targetId: (string) $execution->getKey(),
             runId: (string) $run->getKey(),

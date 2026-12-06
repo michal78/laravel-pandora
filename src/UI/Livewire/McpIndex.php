@@ -16,6 +16,7 @@ use Pandora\Mcp\McpServer;
 use Pandora\Mcp\McpTool;
 use Pandora\Mcp\McpToolApproval;
 use Pandora\Mcp\SchemaHash;
+use Pandora\Support\ConfigFlag;
 use Pandora\UI\PandoraGate;
 
 /**
@@ -220,7 +221,7 @@ final class McpIndex extends Component
             'agentNames' => $this->agentNames(),
             'agents' => Agent::query()->orderBy('name')->get(['id', 'name', 'slug']),
             'canManage' => PandoraGate::allows('mcp.manage'),
-            'clientEnabled' => (bool) config('pandora.mcp.client.enabled', false),
+            'clientEnabled' => ConfigFlag::cast(config('pandora.mcp.client.enabled'), false),
         ])->layout('pandora::layouts.app', ['title' => 'MCP']);
     }
 

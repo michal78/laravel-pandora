@@ -158,6 +158,9 @@ The result data carries `child_run_id`, the terminal `state` and the
 | `delegation.denied` | Target missing, disabled, in another tenant, or not allowlisted. |
 | `delegation.depth_exceeded` | The tree is at `max_depth`. |
 | `delegation.cycle_refused` | The target is already running higher up the chain. |
+| `delegation.completed` | The child reached a terminal state. Metadata: its state, tokens and cost. |
+| `tool.delegated` | On the parent's `delegate_to_agent` call, when it is handed to the child. The call is still open. |
+| `tool.executed` / `tool.failed` | On the same call, when the child ends: `executed` if it completed, `failed` otherwise. Metadata includes `delegated: true` and `child_run_id`. |
 
 ## Related
 

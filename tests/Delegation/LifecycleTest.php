@@ -130,6 +130,30 @@ it('audits the delegation starting and completing', function (): void {
         ->and($completed->metadata['state'])->toBe('completed');
 });
 
+it('audits a delegated call as delegated, then as executed only once the child has succeeded', function (): void {
+    // `tool.executed` used to be written the moment the call was handed to
+    // the child, so its consumers were told the work had succeeded before the
+    // child had started. It now waits for the child.
+    $this->makeDelegationPair();
+
+    $this->fakeProvider()
+        ->willRequestTools([$this->delegateCall()])
+        ->willRespondWith('Answer.')
+        ->willRespondWith('Done.');
+
+    $parentRun = $this->runParent();
+
+    $forCall = static fn (string $action) => AuditLog::query()
+        ->where('action', $action)
+        ->where('run_id', $parentRun->getKey())
+        ->where('target_type', ToolExecution::class);
+
+    expect($forCall('tool.delegated')->count())->toBe(1)
+        ->and($forCall('tool.executed')->count())->toBe(1)
+        ->and($forCall('tool.failed')->count())->toBe(0)
+        ->and($forCall('tool.executed')->firstOrFail()->metadata['delegated'] ?? null)->toBeTrue();
+});
+
 /**
  * A failed child still answers.
  *
@@ -180,6 +204,16 @@ it('answers the parent when the child fails rather than leaving it parked', func
         // failed child sitting behind a call that still said "waiting".
         ->and($execution->error_message)->toContain('fell over')
         ->and($execution->finished_at)->not->toBeNull();
+
+    // And the audit trail says it failed, not that it executed.
+    $actions = AuditLog::query()
+        ->where('target_type', ToolExecution::class)
+        ->where('target_id', (string) $execution->getKey())
+        ->pluck('action')
+        ->all();
+
+    expect($actions)->toContain('tool.failed')
+        ->and($actions)->not->toContain('tool.executed');
 });
 
 /**

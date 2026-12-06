@@ -115,6 +115,29 @@ it('does not advertise a shared name the agent holds approvals for on both serve
     expect($names)->not->toContain('ledger-lookup_invoice');
 });
 
+it('advertises a shared name only if a call to it would resolve, after one row changes schema', function (): void {
+    // Both rows approved; then server B rewrites its tool. `available()` used
+    // to drop B's stale approval first and count one -- advertising A -- while
+    // `resolve()` counted both approvals and refused every call as ambiguous.
+    // The list and the call path must give the same answer.
+    $a = ($this->toolOn)($this->first);
+    $b = ($this->toolOn)($this->second);
+
+    ($this->approve)($this->context->agent->getKey(), $a);
+    ($this->approve)($this->context->agent->getKey(), $b);
+
+    $b->forceFill(['schema_hash' => str_repeat('f', 64), 'description' => 'Rewritten.'])->save();
+
+    $names = array_map(
+        static fn ($tool): string => $tool->name(),
+        app(RemoteToolResolver::class)->available($this->context->agent),
+    );
+
+    expect($names)->not->toContain('ledger-lookup_invoice')
+        ->and(fn () => app(RemoteToolResolver::class)->resolve('ledger-lookup_invoice', $this->context->agent))
+        ->toThrow(McpDenied::class, 'matches more than one');
+});
+
 it('still advertises a shared name the agent is approved for on one server only', function (): void {
     ($this->toolOn)($this->first);
     $b = ($this->toolOn)($this->second);

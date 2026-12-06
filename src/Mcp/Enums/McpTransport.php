@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Pandora\Mcp\Enums;
 
+use Pandora\Support\ConfigFlag;
+
 /**
  * How we reach a remote server.
  *
@@ -30,7 +32,7 @@ enum McpTransport: string
 
     public function isEnabled(): bool
     {
-        return (bool) config($this->configKey(), false);
+        return ConfigFlag::cast(config($this->configKey()), false);
     }
 
     public function label(): string

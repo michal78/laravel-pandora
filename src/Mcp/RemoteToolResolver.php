@@ -7,6 +7,7 @@ namespace Pandora\Mcp;
 use Pandora\Agents\Agent;
 use Pandora\Audit\AuditLogger;
 use Pandora\Exceptions\McpDenied;
+use Pandora\Support\ConfigFlag;
 
 /**
  * Which remote tools an agent may actually use, right now.
@@ -47,6 +48,13 @@ final readonly class RemoteToolResolver
 
         $tools = [];
 
+        // The distinct tools this agent holds a live approval for, per name,
+        // gathered BEFORE the filters below: the set `single()` counts when it
+        // refuses a name as ambiguous. Counting after them advertised the
+        // still-valid row of a duplicate pair whose other row had changed
+        // schema, while every call to it was refused.
+        $approvedPerName = [];
+
         /** @var list<McpToolApproval> $approvals */
         $approvals = McpToolApproval::query()
             ->where('agent_id', $agent->getKey())
@@ -57,6 +65,10 @@ final readonly class RemoteToolResolver
         foreach ($approvals as $approval) {
             /** @var McpTool|null $tool */
             $tool = McpTool::query()->find($approval->mcp_tool_id);
+
+            if ($tool !== null) {
+                $approvedPerName[$tool->namespaced_name][(string) $tool->getKey()] = true;
+            }
 
             if ($tool === null || ! $tool->available || ! $approval->covers($tool)) {
                 continue;
@@ -75,26 +87,9 @@ final readonly class RemoteToolResolver
             $tools[] = new RemoteTool($tool, $server);
         }
 
-        return $this->withoutAmbiguous($tools);
-    }
-
-    /**
-     * Drop every name this agent holds approvals for on more than one tool.
-     *
-     * The same rule `single()` applies at call time, where such a name is
-     * refused as ambiguous. Offering it to the model anyway -- twice, once per
-     * row -- advertised a tool that could only ever fail.
-     *
-     * @param list<RemoteTool> $tools
-     * @return list<RemoteTool>
-     */
-    private function withoutAmbiguous(array $tools): array
-    {
-        $counts = array_count_values(array_map(static fn (RemoteTool $tool): string => $tool->name(), $tools));
-
         return array_values(array_filter(
             $tools,
-            static fn (RemoteTool $tool): bool => $counts[$tool->name()] === 1,
+            static fn (RemoteTool $tool): bool => count($approvedPerName[$tool->tool->namespaced_name] ?? []) === 1,
         ));
     }
 
@@ -216,6 +211,6 @@ final readonly class RemoteToolResolver
 
     private function enabled(): bool
     {
-        return (bool) config('pandora.mcp.client.enabled', false);
+        return ConfigFlag::cast(config('pandora.mcp.client.enabled'), false);
     }
 }

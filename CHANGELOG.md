@@ -55,6 +55,12 @@ permissions that were missing and now apply.
   into memory and measured afterwards. A declared `Content-Length` over `max_response_bytes` is now
   refused without reading. Otherwise the body is streamed in 8 KB chunks and dropped as soon as it
   passes the cap.
+- **`off` and `no` mean off for the last five switches that read them as on.**
+  `PANDORA_MCP_STDIO`, `PANDORA_MCP_ENABLED`, `PANDORA_MCP_SERVER_ENABLED`, the
+  `PANDORA_FEATURE_*` flags and `PANDORA_REALTIME_ENABLED` were read with a `(bool)` cast, and
+  `(bool) 'off'` is true, so `PANDORA_MCP_STDIO=off` enabled the transport that executes local
+  binaries. They now use `ConfigFlag`, like every other switch, and a test fails if any
+  `pandora.*` read in `src/` is cast with `(bool)` again. (`Security/ConfigSwitchSpellingTest`)
 - **A delegated child run is only as visible as its parent.** Children are created with no
   conversation, and the run page showed a conversation-less run to every `access` holder, so the
   delegated trace of a private conversation's run was open to users the parent was hidden from. A
@@ -378,12 +384,18 @@ permissions that were missing and now apply.
   ignores stderr, caps each line, and fails at once, quoting the stderr tail, when the process exits
   without answering. A server that answers with a version Pandora doesn't speak is refused.
   (`Mcp/HandshakeTest`, against a strict stub server in `tests/Fixtures/Mcp/`)
+- **A delegated call is audited as executed only when the child has succeeded.** `ExecuteToolCall`
+  recorded `tool.executed` the moment it handed the call to the child, so a consumer of that action
+  was told the work had succeeded before the child had started, and a failed child was never
+  recorded as `tool.failed`. The hand-off is now `tool.delegated`, and `DelegationCompleter`
+  records `tool.executed` or `tool.failed` when the child ends. (`Delegation/LifecycleTest`)
 - **The run page recognises a user's own runs when their auth identifier is not their key.** Runs
   record the actor's `getKey()` and the page compared `getAuthIdentifier()`, so such a user could not
   cancel their own run, or open their own conversations' runs, while Chat let them.
 - **A remote name an agent holds approvals for on two servers is no longer advertised.** The call
   path refuses it as ambiguous, but `RemoteToolResolver::available()` offered it to the model once
-  per row, so it could only fail. (`Mcp/AmbiguousNamespaceTest`)
+  per row, so it could only fail. Both now count the same set: every live approval, including one
+  whose tool has since changed schema. (`Mcp/AmbiguousNamespaceTest`)
 - **The release workflow accepts hyphens inside pre-release identifiers**, as SemVer does:
   `## v1.0.0-rc-test.1` was refused instead of cutting a pre-release.
 - **MCP event streams framed with lone CRs are read.** The buffer split lines on LF only, so a valid
@@ -598,7 +610,13 @@ deployment could have relied on.
     only the field names of a policy's argument rewrite. If you override
     `pandora::livewire.run-detail`, `chat` or `approvals-index`, re-publish them, or apply the same
     `tools.io.view` check to `argument_diff` / `proposed_modifications` yourself.
-
+36. **Check how you spelled five switches.** If you set `PANDORA_MCP_STDIO`, `PANDORA_MCP_ENABLED`,
+    `PANDORA_MCP_SERVER_ENABLED`, `PANDORA_REALTIME_ENABLED` or a `PANDORA_FEATURE_*` flag to
+    `off` or `no`, that feature was running ON. It is now off. Check that this is what you meant.
+    (`true`, `false`, `1`, `0` and an empty value always behaved.)
+37. **Audit consumers: a delegated call now logs `tool.delegated` when it is handed off**, and
+    `tool.executed` or `tool.failed` when the child ends, instead of `tool.executed` at hand-off.
+    If you counted `tool.executed` with `awaiting_delegate: true`, count `tool.delegated` instead.
 
 ## v0.2.2 — 2026-12-05
 
