@@ -284,12 +284,22 @@ and the audit trail gets the rest.
 ## Transports
 
 `http` and `sse` ship enabled. **`sse` is not a separate protocol here**: both
-send one JSON-RPC request as an HTTP `POST` with `Accept: application/json` and
-read one JSON response. Pandora never opens an event stream, so a server that
-answers only with `text/event-stream` fails with "malformed response". The
-client also does not send `initialize` or carry an `Mcp-Session-Id`; it calls
-`tools/list` and `tools/call` directly. Servers that insist on the handshake or
-a session will refuse it.
+speak Streamable HTTP. Every call is one short MCP session: `initialize`
+(protocol `2025-06-18`; a server answering `2025-03-26` or `2024-11-05` is
+accepted), `notifications/initialized`, then `tools/list` or `tools/call`, all
+as `POST`s with `Accept: application/json, text/event-stream`. If the server
+issues an `Mcp-Session-Id`, later messages carry it with the negotiated
+`MCP-Protocol-Version`, and the session ends with a `DELETE`. A server may answer
+with JSON or with an event stream; either is read under the same size cap, and
+the answer is matched by JSON-RPC id, so notifications and requests the server
+sends first are stepped over. A server answering `initialize` with a version
+Pandora does not speak is refused.
+
+Nothing is kept between calls: no session id is cached where another tenant, run
+or worker could find it, at the price of two extra round trips per call. The
+older HTTP+SSE transport (2024-11-05: a long-lived `GET` stream that announces a
+separate `POST` endpoint) is not spoken, because its endpoint is chosen by the
+server at run time and the destination here is the operator's alone.
 
 **`stdio` is refused unless you enable it** at
 `pandora.mcp.transports.stdio.enabled` (`PANDORA_MCP_STDIO`), because it executes
@@ -303,7 +313,11 @@ $ php artisan pandora:mcp:discover local
 ```
 
 When enabled, the command is passed as an argument list and never through a
-shell.
+shell. Each call spawns the process, runs the same lifecycle over stdin and
+stdout as newline-delimited JSON, one message per line, then closes stdin and
+stops the process. stderr is the server's log and is never parsed; when the
+process exits without answering, the refusal quotes the last of it. Each line is
+held to `max_response_bytes`, and the server row's timeout bounds the whole call.
 
 ## Skills from a remote server
 

@@ -9,6 +9,7 @@ use Pandora\Mcp\Enums\McpTransport;
 use Pandora\Mcp\Enums\ServerHealth;
 use Pandora\Mcp\McpServer;
 use Pandora\Mcp\Transport\HttpTransport;
+use Pandora\Tests\Support\McpHttpFake;
 
 /**
  * Phase 6, criterion 14 — a server persists, and its credential does not live
@@ -155,17 +156,20 @@ it('passes the configured timeout to the HTTP client', function (): void {
         'endpoint' => 'https://mcp.example.test/rpc',
     ]);
 
-    $seen = null;
+    $seen = [];
+    $mcp = McpHttpFake::answering(['tools' => []]);
 
-    Http::fake(function ($request, array $options) use (&$seen) {
-        $seen = $options['timeout'] ?? null;
+    Http::fake(function ($request, array $options) use (&$seen, $mcp) {
+        $seen[] = $options['timeout'] ?? null;
 
-        return Http::response(['jsonrpc' => '2.0', 'id' => '1', 'result' => ['tools' => []]]);
+        return $mcp($request);
     });
 
     app(HttpTransport::class)->listTools($server);
 
-    expect($seen)->toBe(11);
+    // Every request of the session -- initialize, initialized, tools/list --
+    // carries the bound, not only the first.
+    expect($seen)->toBe([11, 11, 11]);
 });
 
 it('refuses a second global server claiming a namespace already taken', function (): void {
