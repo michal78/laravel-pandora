@@ -44,6 +44,12 @@ later on the same branch: the UI polls by default and updates live over broadcas
 `pandora.ui.vite` (or `ui.head_view`) names the host's Echo client. A browser on real Reverb is
 verified by hand only (`phase-9-walkthrough.md`, section 1).
 
+**Writing the walkthrough found three more**, also fixed on the branch. Pandora's MCP client never
+sent `initialize`, so spec-compliant servers refused it; it now speaks the lifecycle on both
+transports, proven against a strict stub server and not yet against a real one. A requester had no
+button for their own confirmation, and once they had one, could have widened it into a standing
+approval. `VersionTest` read `## v1.0.0-rc.1` as `1.0.0`.
+
 ---
 
 ## 2026-10-28 — The second install

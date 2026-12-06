@@ -175,8 +175,10 @@ it is named in `docs/development/phase-9-acceptance.md`.
   lives in its own repository and is not installed by core's CI. Against a real Slack workspace it
   has been exercised only by the Phase 8 walkthrough.
 - **Real MCP servers.** CI has no MCP server to talk to. The Phase 6 walkthrough drove a real HTTP
-  server and a real stdio server once, so protocol divergence between `FakeMcpServer` and a real
-  server is a point-in-time result, not a continuous one. The new MCP server handshake
+  server and a real stdio server once, before the client spoke the lifecycle. The client's
+  handshake (`initialize`, session id, event-stream answers, newline-framed stdio) is tested only
+  against a strict stub server and a strict HTTP fake written from the spec, not against a real
+  server; the Phase 9 walkthrough (§9.1) is where that happens. The MCP server handshake
   (`initialize`, `ping`, notifications) is tested against the controller, not against a real MCP
   client.
 

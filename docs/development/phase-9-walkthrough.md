@@ -697,22 +697,25 @@ profile.
 
 A confirmation is an approval of kind `confirmation`, produced when the agent's
 `approval_policy.require_confirmation` lists the tool (`RiskBasedToolPolicy`).
-`ApprovalManager::assertMayResolve()` lets **the person who asked** confirm
-their own request without `approvals.resolve`; anyone else needs the ability.
+`ApprovalManager` lets **the person who asked** confirm their own request
+without `approvals.resolve`, with scope `once` only; anyone else needs the
+ability. Both pages ask `ApprovalManager::mayResolve()` which buttons to draw.
 
 - [ ] Set a policy on the Support row (it is not a class-managed key, so a sync
       does not overwrite it):
       `Pandora\Agents\Agent::query()->where('slug', 'support')->update(['approval_policy' => ['require_confirmation' => ['tag_order']]]);`
 - [ ] As **viewer**, ask Support to tag order 1234 "urgent". The run pauses.
       `/pandora/approvals` shows it with the faint label "confirmation".
-- [ ] **Look for a way for the viewer to confirm their own request.** Per the
-      code, there is none: both the chat card and the Approvals page show
-      buttons only to holders of `approvals.resolve`. **Expected:** the viewer
-      sees "Waiting for someone who can approve this", the same as an approval.
-      If that is what you see, record it as a finding: the confirmation kind is
-      honoured by `ApprovalManager` and unreachable from the packaged UI for the
-      one person it was designed for. If the viewer can confirm, record how.
-- [ ] As admin, confirm it. The run resumes and `tagged-orders.log` gets its line.
+- [ ] **As the viewer, confirm your own request.** **Expected:** the chat card
+      and the Approvals page both offer the viewer **Confirm** and **Decline**,
+      and nothing that outlives this call: no "for this run" and no "remember"
+      (`Security/ConfirmationResolutionUiTest`). Confirm. The run resumes and
+      `tagged-orders.log` gets its line.
+- [ ] Ask again, and as **admin** look at the same pending confirmation.
+      **Expected:** the full set of approval actions, scopes included. Confirm it.
+- [ ] As a third user who neither asked nor holds `approvals.resolve`, open
+      `/pandora/approvals` while a confirmation is pending. **Expected:** no
+      buttons on it.
 - [ ] Clear the policy afterwards (`'approval_policy' => null`).
 
 | # | Step | Expected | What happened | Could the suite have caught it? |
@@ -972,13 +975,15 @@ first, then come back.
 
 ### 9.1 Pandora as a client, against real servers
 
-*Read first:* `docs/guides/mcp.md`, "Transports". Pandora's client sends **one**
-JSON-RPC request per call, with no `initialize` and no `Mcp-Session-Id`. Over
-`http` it sends `Accept: application/json` and reads one JSON body. Over
-`stdio` it starts the process, writes one line, closes stdin, waits for the
-process to **exit**, and parses all of stdout as one JSON document
-(`StdioTransport::rpc`). Many real servers will not fit that shape. Finding out
-which is the point of this subsection, so record exactly what each one does.
+*Read first:* `docs/guides/mcp.md`, "Transports". Every call is one short MCP
+session: `initialize`, `notifications/initialized`, the request, and over HTTP a
+`DELETE` if the server issued an `Mcp-Session-Id`. Answers are matched by
+JSON-RPC id. Over `http` a JSON or `text/event-stream` answer is read. Over
+`stdio` messages are one per line, stderr is ignored, and the process is stopped
+once the answer arrives. This was proven against a strict stub
+(`Mcp/HandshakeTest`, `tests/Fixtures/Mcp/stdio-server.php`) and never against a
+real server. Finding out how real servers behave is the point of this
+subsection, so record exactly what each one does.
 
 ```dotenv
 PANDORA_MCP_ENABLED=true
@@ -991,22 +996,29 @@ approval. Save as `/home/michal/mcp-stub/stub.php`, outside the app:
 
 ```php
 <?php
-// One JSON-RPC request on stdin, one response on stdout, then exit.
-$request = json_decode(trim((string) fgets(STDIN)), true);
+// Newline-delimited JSON-RPC on stdin/stdout: answers initialize, ignores
+// notifications, answers tools/list and tools/call.
 $description = trim((string) @file_get_contents(__DIR__.'/description.txt')) ?: 'Look up an invoice by its number.';
 $tools = [[
     'name' => 'lookup_invoice',
     'description' => $description,
     'inputSchema' => ['type' => 'object', 'properties' => ['number' => ['type' => 'string']], 'required' => ['number']],
 ]];
-$result = match ($request['method'] ?? '') {
-    'tools/list' => ['tools' => $tools],
-    'tools/call' => ['content' => [['type' => 'text', 'text' => 'Invoice '.($request['params']['arguments']['number'] ?? '?').' is paid.']]],
-    default => null,
-};
-echo json_encode($result === null
-    ? ['jsonrpc' => '2.0', 'id' => $request['id'] ?? null, 'error' => ['code' => -32601, 'message' => 'Method not found']]
-    : ['jsonrpc' => '2.0', 'id' => $request['id'] ?? null, 'result' => $result]), "\n";
+while (($line = fgets(STDIN)) !== false) {
+    $request = json_decode($line, true);
+    if (! is_array($request) || ! array_key_exists('id', $request)) {
+        continue; // a notification
+    }
+    $result = match ($request['method'] ?? '') {
+        'initialize' => ['protocolVersion' => $request['params']['protocolVersion'] ?? '2025-06-18', 'capabilities' => ['tools' => new stdClass], 'serverInfo' => ['name' => 'stub', 'version' => '1']],
+        'tools/list' => ['tools' => $tools],
+        'tools/call' => ['content' => [['type' => 'text', 'text' => 'Invoice '.($request['params']['arguments']['number'] ?? '?').' is paid.']]],
+        default => null,
+    };
+    echo json_encode($result === null
+        ? ['jsonrpc' => '2.0', 'id' => $request['id'], 'error' => ['code' => -32601, 'message' => 'Method not found']]
+        : ['jsonrpc' => '2.0', 'id' => $request['id'], 'result' => $result]), "\n";
+}
 ```
 
 - [ ] Register it. There is no form or command for this; it is a row
@@ -1053,18 +1065,17 @@ result whatever it is. Suggested: the `everything` server over stdio
 - [ ] Register each as a `stdio` row (`'command' => '/usr/bin/npx'` or the full
       path from `which npx`, `'command_arguments' => ['-y', '@modelcontextprotocol/server-everything']`).
       Give it a namespace without a dash.
-- [ ] `php artisan pandora:mcp:discover <slug>`. Record which of these happens:
-      tools discovered; refused because no `initialize` was sent; **timed out**
-      at `PANDORA_MCP_TIMEOUT` because the process did not exit when stdin
-      closed; "malformed response" because the server wrote more than one line
-      (a notification, a log line) to stdout. Each of those is a finding about
-      the client, not about the server.
+- [ ] `php artisan pandora:mcp:discover <slug>`. **Expected:** tools
+      discovered. Anything else (a refusal of `initialize`, an "unsupported
+      protocol version", a timeout, a "malformed response") is a finding about
+      the client. Record the message and the server's version.
 - [ ] If tools are discovered: tool names containing `-` are **skipped**, never
       renamed (`docs/guides/mcp.md`, "Namespacing"). Record how many were
       skipped. Approve one that survived, call it from Support, record the result.
 - [ ] *Optional, HTTP.* Run a reference server over streamable HTTP and register
-      it as `http`. Record the response. The guide predicts a server that
-      insists on the handshake or on `text/event-stream` will refuse.
+      it as `http`. **Expected:** tools discovered, whether the server answers
+      with JSON or with an event stream. Record which it used and whether it
+      issued an `Mcp-Session-Id`.
 
 ### 9.2 Pandora as a server, against a real client
 
@@ -1519,20 +1530,12 @@ case "$version" in 0.* | *-*) echo '--prerelease' ;; *) echo 'full release' ;; e
       the RC heading with one line under it, set `version=1.0.0`, rerun the awk.
       The notes are that one line only, not the RC's section appended.
 - [ ] **Version constant.** The release's quality job runs the whole suite,
-      including `Feature/VersionTest`, which holds `Pandora::VERSION` to the first
-      heading with `/^## v(\d+\.\d+\.\d+)\b/m`. Run that regex on the scratch file:
-
-      ```bash
-      php -r 'preg_match("/^## v(\d+\.\d+\.\d+)\b/m", file_get_contents("CHANGELOG.md"), $m); var_dump($m[1] ?? null);'
-      ```
-
-      Read from the regex, it captures `1.0.0` from `## v1.0.0-rc.1`, because `\b`
-      matches between `0` and `-`. If that is what you see, `VersionTest` demands
-      `Pandora::VERSION = '1.0.0'` for a release the workflow tags
-      `v1.0.0-rc.1`. Setting the constant to `1.0.0-rc.1` would fail the
-      release's own quality gate, and leaving it at `1.0.0` makes
-      `pandora:status` report a final for an RC. **Record this as a finding before
-      any RC heading is merged to `master`.**
+      including `Feature/VersionTest`, which reads the first heading with the
+      pattern it extracts from `release.yml` itself (`tests/Support/ChangelogVersion.php`).
+      With the scratch heading in place, copy the scratch CHANGELOG over the
+      checkout's in a throwaway branch and run `vendor/bin/pest --filter=VersionTest`.
+      **Expected:** it fails asking for `Pandora::VERSION = '1.0.0-rc.1'`, not
+      `'1.0.0'`. Set that, rerun, and it passes. Discard the branch.
 - [ ] `composer validate --strict --no-check-publish` in the checkout passes, as
       the quality job requires.
 - [ ] `rm -rf "$SCRATCH"`. `git -C /home/michal/development/laravel-pandora tag`
@@ -1544,28 +1547,12 @@ case "$version" in 0.* | *-*) echo '--prerelease' ;; *) echo 'full release' ;; e
 
 ## Guide claims to confirm while driving
 
-Writing this document meant checking every guide against the code. These
-guide statements disagree with the code on this branch. They are not fixed
-here. Confirm each one while driving and record it as a finding if it holds.
+Writing this document meant checking every guide against the code.
 
-- `docs/guides/access.md` says `pandora:install` "leaves out `usage.view`".
-  `InstallCommand` step 7 now lists it (§2).
-- `docs/guides/tenancy.md`, "Webhooks", says a non-strict webhook "does not
-  enter the automation's tenant before it creates the run", so a tenant's
-  automation produces global rows. `WebhookReceiver::receive` now enters the
-  automation's tenant, and the CHANGELOG lists that as fixed (§12.2).
-- `docs/guides/mcp.md` ("Approve, per agent, per tool") and `docs/guides/tools.md`
-  ("The five layers") say an approved remote tool skips the agent's deny list
-  and a delegated child's intersection. `ToolGatekeeper` now applies both, and
-  the CHANGELOG lists that as a security fix (§8.2).
-- `docs/guides/delegation.md` says a child run "does not inherit the parent's
-  `autonomy_level`" and that the intersection "does not apply … to remote MCP
-  tools". `Delegator::autonomyFor` now inherits it, and the intersection now
-  carries remote tools (§8).
-- The confirmation flow (§5.2): `ApprovalManager` lets a requester confirm their
-  own request, but no packaged view offers them a button.
-- `Feature/VersionTest`'s regex and the release workflow disagree about
-  pre-release headings (§15).
+- None open. The five guide passages and the two code gaps writing this
+  document found (the requester's confirmation buttons, §5.2, and
+  `VersionTest`'s pre-release regex, §15) were corrected on this branch before
+  it was driven. Record anything new you find under Findings.
 
 ## What to write down
 
