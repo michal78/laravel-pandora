@@ -381,6 +381,9 @@ permissions that were missing and now apply.
 - **The run page recognises a user's own runs when their auth identifier is not their key.** Runs
   record the actor's `getKey()` and the page compared `getAuthIdentifier()`, so such a user could not
   cancel their own run, or open their own conversations' runs, while Chat let them.
+- **A remote name an agent holds approvals for on two servers is no longer advertised.** The call
+  path refuses it as ambiguous, but `RemoteToolResolver::available()` offered it to the model once
+  per row, so it could only fail. (`Mcp/AmbiguousNamespaceTest`)
 - **The release workflow accepts hyphens inside pre-release identifiers**, as SemVer does:
   `## v1.0.0-rc-test.1` was refused instead of cutting a pre-release.
 - **MCP event streams framed with lone CRs are read.** The buffer split lines on LF only, so a valid

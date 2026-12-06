@@ -75,7 +75,27 @@ final readonly class RemoteToolResolver
             $tools[] = new RemoteTool($tool, $server);
         }
 
-        return $tools;
+        return $this->withoutAmbiguous($tools);
+    }
+
+    /**
+     * Drop every name this agent holds approvals for on more than one tool.
+     *
+     * The same rule `single()` applies at call time, where such a name is
+     * refused as ambiguous. Offering it to the model anyway -- twice, once per
+     * row -- advertised a tool that could only ever fail.
+     *
+     * @param list<RemoteTool> $tools
+     * @return list<RemoteTool>
+     */
+    private function withoutAmbiguous(array $tools): array
+    {
+        $counts = array_count_values(array_map(static fn (RemoteTool $tool): string => $tool->name(), $tools));
+
+        return array_values(array_filter(
+            $tools,
+            static fn (RemoteTool $tool): bool => $counts[$tool->name()] === 1,
+        ));
     }
 
     /**

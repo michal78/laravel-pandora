@@ -251,15 +251,23 @@ it('refuses to approve from the page without the ability', function (): void {
     /** @var McpTool $tool */
     $tool = McpTool::query()->firstOrFail();
 
-    // From a page opened while the ability was held: without it the page
-    // itself refuses to mount.
-    $component = Livewire::test(McpIndex::class)->call('select', 'ledger');
+    /** @var Agent $agent */
+    $agent = Agent::query()->create(['name' => 'Support', 'slug' => 'support']);
+
+    // From a page opened while the ability was held, with an agent chosen, so
+    // the call would create an approval if it reached that far. Without the
+    // agent the action does nothing either way, and render's own gate would
+    // still answer 403 -- a test that passes with the action's check removed.
+    $component = Livewire::test(McpIndex::class)
+        ->call('select', 'ledger')
+        ->set('approveFor.'.$tool->getKey(), (string) $agent->getKey());
 
     Gate::define('pandora.mcp.manage', static fn (): bool => false);
 
     $component->call('approve', (string) $tool->getKey(), SchemaHash::ofTool($tool))->assertForbidden();
 
-    expect(McpToolApproval::query()->count())->toBe(0);
+    expect(McpToolApproval::query()->count())->toBe(0)
+        ->and(AuditLog::query()->where('action', 'mcp.tool_approved')->count())->toBe(0);
 });
 
 it('revokes an approval from the page', function (): void {
@@ -302,11 +310,19 @@ it('reports an unreachable server rather than failing', function (): void {
 });
 
 it('refuses to discover or revoke without the ability', function (): void {
+    // Something to discover, so a discovery that ran would leave a trace.
+    // Render refuses with 403 on its own; the side effects are what prove the
+    // action itself refused.
+    $this->fake->offer('lookup_invoice');
+
     $component = Livewire::test(McpIndex::class)->call('select', 'ledger');
 
     Gate::define('pandora.mcp.manage', static fn (): bool => false);
 
     $component->call('discover')->assertForbidden();
+
+    expect(McpTool::query()->count())->toBe(0)
+        ->and(AuditLog::query()->where('action', 'mcp.discovery_completed')->count())->toBe(0);
 });
 
 it('requires pandora.access to open at all', function (): void {

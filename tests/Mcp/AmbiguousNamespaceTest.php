@@ -97,6 +97,36 @@ it('refuses a shared name the agent holds approvals for on both servers', functi
         ->toThrow(McpDenied::class, 'matches more than one');
 });
 
+it('does not advertise a shared name the agent holds approvals for on both servers', function (): void {
+    // resolve() refuses it as ambiguous, so offering it -- once per row --
+    // advertised a tool that could only fail. The same rule, applied to the
+    // list the model is shown.
+    $a = ($this->toolOn)($this->first);
+    $b = ($this->toolOn)($this->second);
+
+    ($this->approve)($this->context->agent->getKey(), $a);
+    ($this->approve)($this->context->agent->getKey(), $b);
+
+    $names = array_map(
+        static fn ($tool): string => $tool->name(),
+        app(RemoteToolResolver::class)->available($this->context->agent),
+    );
+
+    expect($names)->not->toContain('ledger-lookup_invoice');
+});
+
+it('still advertises a shared name the agent is approved for on one server only', function (): void {
+    ($this->toolOn)($this->first);
+    $b = ($this->toolOn)($this->second);
+
+    ($this->approve)($this->context->agent->getKey(), $b);
+
+    $available = app(RemoteToolResolver::class)->available($this->context->agent);
+
+    expect($available)->toHaveCount(1)
+        ->and($available[0]->server->getKey())->toBe($this->second->getKey());
+});
+
 it('resolves a shared name to the one tool this agent was approved for', function (): void {
     ($this->toolOn)($this->first);
     $b = ($this->toolOn)($this->second);
