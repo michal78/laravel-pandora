@@ -307,6 +307,75 @@ it('calls the control center enabled when it is on and Livewire is present', fun
         ->assertSuccessful();
 });
 
+/**
+ * The control center is live only when broadcasting is on AND the host has
+ * named an Echo client for its layout. A status line reading "Realtime:
+ * enabled" from the config flag alone once told an operator their control
+ * center was streaming live when it never was.
+ */
+it('reports that the control center polls when no Echo client is configured', function (): void {
+    config()->set('pandora.realtime.enabled', true);
+    config()->set('pandora.ui.vite', null);
+    config()->set('pandora.ui.head_view', null);
+
+    expect(Artisan::call('pandora:status'))->toBe(0);
+
+    $output = Artisan::output();
+
+    expect($output)->toContain('polling every 2500 ms')
+        ->and($output)->not->toContain('live via broadcasting')
+        ->and($output)->toContain('for a host frontend with its own Echo client')
+        ->and($output)->not->toMatch('/Realtime\s+\.*\s*enabled/');
+});
+
+it('reports live updates with a polling fallback once an Echo entry point is configured', function (): void {
+    config()->set('pandora.realtime.enabled', true);
+    config()->set('pandora.ui.vite', 'resources/js/echo.js');
+
+    expect(Artisan::call('pandora:status'))->toBe(0);
+
+    $output = Artisan::output();
+
+    expect($output)->toContain('live via broadcasting')
+        ->and($output)->toContain('polling fallback every 2500 ms')
+        ->and($output)->toContain('for the control center and any host frontend');
+});
+
+it('reports polling when an Echo client is configured but broadcasting is off', function (): void {
+    config()->set('pandora.realtime.enabled', 'off');
+    config()->set('pandora.ui.vite', 'resources/js/echo.js');
+
+    expect(Artisan::call('pandora:status'))->toBe(0);
+
+    $output = Artisan::output();
+
+    expect($output)->not->toContain('live via broadcasting')
+        ->and($output)->toContain('polling every 2500 ms');
+});
+
+it('reports broadcasts off when realtime is switched off with an operator-style value', function (): void {
+    config()->set('pandora.realtime.enabled', 'off');
+
+    $this->artisan('pandora:status')
+        ->doesntExpectOutputToContain('for a host frontend with its own Echo client')
+        ->assertSuccessful();
+});
+
+it('tells an installer the control center polls until it is pointed at an Echo client', function (): void {
+    // One heredoc is one write, and a write satisfies only one output
+    // expectation -- so the text is read back whole rather than matched twice.
+    expect(Artisan::call('pandora:install', ['--no-migrate' => true]))->toBe(0);
+
+    $output = Artisan::output();
+
+    expect($output)->not->toContain('Reverb streams runs')
+        ->and($output)->toContain('Out of the box the control center POLLS')
+        ->and($output)->toContain('PANDORA_UI_VITE=resources/js/echo.js')
+        // The default grants include usage.view; the installer used to list
+        // only access and chat, so the Usage page looked like a leak.
+        ->and($output)->toContain('view token usage (`usage.view`)');
+});
+
 it('lists agents, and says so clearly when there are none', function (): void {
     $this->artisan('pandora:agent:list')->assertSuccessful();
 });

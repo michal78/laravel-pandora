@@ -33,18 +33,19 @@ use Symfony\Component\Process\Process;
 trait RunsConcurrently
 {
     /**
-     * Skip unless this leg can actually host contention.
+     * Skip unless this leg can actually host contention — or fail, on a CI leg
+     * that declared `server-db`.
      *
      * Called by a test rather than automatically, so that a file mixing
      * concurrent and ordinary tests keeps the ordinary ones running everywhere.
      */
     protected function requiresConcurrency(): void
     {
-        if (! TestDatabase::supportsConcurrency()) {
-            $this->markTestSkipped(
-                'Concurrency needs a shared server engine; the SQLite leg gives every connection its own :memory: database. The matrix runs these legs.',
-            );
-        }
+        CiRequirements::current()->skipUnless(
+            'server-db',
+            TestDatabase::supportsConcurrency(),
+            'Concurrency needs a shared server engine; the SQLite leg gives every connection its own :memory: database. The matrix runs these legs.',
+        );
     }
 
     /**

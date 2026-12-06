@@ -9,12 +9,16 @@ use Illuminate\Support\Facades\Schema;
 use Livewire\Livewire;
 use Pandora\Agents\AgentRegistry;
 use Pandora\Automation\Automation;
+use Pandora\Contracts\TenantResolver;
 use Pandora\Conversations\Conversation;
+use Pandora\Core\Tenancy\NullTenantResolver;
+use Pandora\Core\Tenancy\TenantManager;
 use Pandora\Pandora;
 use Pandora\Providers\ProviderManager;
 use Pandora\Runs\Enums\RunState;
 use Pandora\Runs\Run;
 use Pandora\Runs\RunLock;
+use Pandora\UI\LiveUpdates;
 
 final class StatusCommand extends Command
 {
@@ -40,9 +44,30 @@ final class StatusCommand extends Command
         $this->components->twoColumnDetail('<fg=gray>Version</>', app(Pandora::class)->version());
         $this->components->twoColumnDetail('<fg=gray>Default provider</>', (string) config('pandora.providers.default'));
         $this->components->twoColumnDetail('<fg=gray>Default model</>', (string) config('pandora.models.default'));
+        // Two separate facts. "Control center updates" is what the packaged
+        // UI actually does: it polls unless BOTH broadcasting is on and the
+        // host has named an Echo client for its layout (`ui.vite` or
+        // `ui.head_view`) -- a flag alone once made this read "enabled" for a
+        // UI that loaded no client and never streamed. Whether a broadcaster
+        // is really reachable is something this command cannot see, which is
+        // why the live mode still says it falls back to polling.
+        $pollMs = LiveUpdates::pollIntervalMs();
+
         $this->components->twoColumnDetail(
-            '<fg=gray>Realtime</>',
-            config('pandora.realtime.enabled') ? '<fg=green>enabled</>' : '<fg=yellow>polling fallback</>',
+            '<fg=gray>Control center updates</>',
+            match (true) {
+                LiveUpdates::enabled() => sprintf('live via broadcasting <fg=gray>(polling fallback every %d ms)</>', $pollMs),
+                LiveUpdates::clientConfigured() => sprintf('polling every %d ms <fg=gray>(Echo client configured, but broadcasting is off)</>', $pollMs),
+                default => sprintf('polling every %d ms <fg=gray>(set pandora.ui.vite to go live)</>', $pollMs),
+            },
+        );
+        $this->components->twoColumnDetail(
+            '<fg=gray>Broadcast events</>',
+            match (true) {
+                ! LiveUpdates::broadcasting() => '<fg=gray>off</>',
+                LiveUpdates::clientConfigured() => 'emitted <fg=gray>(for the control center and any host frontend)</>',
+                default => 'emitted <fg=gray>(for a host frontend with its own Echo client)</>',
+            },
         );
         // Three states, not two. The config flag says whether the control
         // center is WANTED; `Livewire` says whether it can exist. The provider
@@ -59,12 +84,23 @@ final class StatusCommand extends Command
                 default => '<fg=green>enabled</>',
             },
         );
+        // Tenancy is whatever the bound resolver says, and strictness is what
+        // the TenantManager actually enforces -- not what a config key claims.
+        // `pandora.tenancy.enabled` gates nothing anywhere in the package, so
+        // it is deliberately not consulted: reporting "enabled" from it
+        // described a switch that does not exist, and a null resolver with
+        // that flag on is still single-tenant.
+        $tenants = app(TenantManager::class);
+        $resolver = app(TenantResolver::class);
+        $multiTenant = ! $resolver instanceof NullTenantResolver;
+
         $this->components->twoColumnDetail(
             '<fg=gray>Tenancy</>',
             match (true) {
-                (bool) config('pandora.tenancy.strict') => 'enabled (strict)',
-                (bool) config('pandora.tenancy.enabled') => 'enabled',
-                default => 'single-tenant',
+                $multiTenant && $tenants->strict() => 'multi-tenant, strict <fg=gray>('.$resolver::class.')</>',
+                $multiTenant => 'multi-tenant <fg=yellow>(not strict)</> <fg=gray>('.$resolver::class.')</>',
+                $tenants->strict() => 'single-tenant, strict <fg=gray>(null resolver: only global rows)</>',
+                default => 'single-tenant <fg=gray>(null resolver)</>',
             },
         );
 

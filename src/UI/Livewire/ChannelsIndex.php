@@ -137,6 +137,14 @@ final class ChannelsIndex extends Component
             return;
         }
 
+        $agentId = $this->chosenAgentId();
+
+        if ($agentId === false) {
+            $this->error = 'Choose an agent from the list.';
+
+            return;
+        }
+
         $slug = Str::slug($this->formName);
 
         if ($slug === '' || $this->find($slug) !== null) {
@@ -151,7 +159,7 @@ final class ChannelsIndex extends Component
             'name' => trim($this->formName),
             'slug' => $slug,
             'external_id' => trim($this->formExternalId),
-            'agent_id' => $this->formAgent === '' ? null : $this->formAgent,
+            'agent_id' => $agentId,
             'credential_key' => $this->formCredentialKey === '' ? null : trim($this->formCredentialKey),
             'enabled' => false,
         ]);
@@ -180,12 +188,20 @@ final class ChannelsIndex extends Component
 
         $this->validate($this->rules(), attributes: $this->attributes());
 
+        $agentId = $this->chosenAgentId();
+
+        if ($agentId === false) {
+            $this->error = 'Choose an agent from the list.';
+
+            return;
+        }
+
         // The channel and the external id are left alone. Both are what inbound
         // traffic is matched on, so editing them would silently re-point every
         // identity beneath this row at a workspace those people are not in.
         $account->update([
             'name' => trim($this->formName),
-            'agent_id' => $this->formAgent === '' ? null : $this->formAgent,
+            'agent_id' => $agentId,
             'credential_key' => $this->formCredentialKey === '' ? null : trim($this->formCredentialKey),
         ]);
 
@@ -347,7 +363,7 @@ final class ChannelsIndex extends Component
     private function accounts(): Collection
     {
         /** @var Collection<int, ChannelAccount> $accounts */
-        $accounts = ChannelAccount::query()->orderBy('name')->get();
+        $accounts = ChannelAccount::query()->with('agent')->orderBy('name')->get();
 
         return $accounts;
     }
@@ -376,6 +392,28 @@ final class ChannelsIndex extends Component
             ->get();
 
         return $deliveries;
+    }
+
+    /**
+     * The agent the form names, looked up through the tenant-scoped model.
+     *
+     * `formAgent` is a public property, so it holds whatever the browser
+     * sent, not necessarily one of the options the page offered. Written
+     * straight to `agent_id`, another tenant's agent id -- or any string at
+     * all -- would bind this channel's inbound traffic to it. Null means
+     * deliberately unbound; false means the id names no agent this tenant
+     * can see.
+     */
+    private function chosenAgentId(): string|false|null
+    {
+        if ($this->formAgent === '') {
+            return null;
+        }
+
+        /** @var Agent|null $agent */
+        $agent = Agent::query()->whereKey($this->formAgent)->first();
+
+        return $agent === null ? false : (string) $agent->getKey();
     }
 
     private function find(string $slug): ?ChannelAccount

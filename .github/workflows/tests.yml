@@ -5,6 +5,24 @@ on:
     branches: [master, development]
   pull_request:
 
+# Every leg declares what it exists to exercise, and is held to it.
+#
+#   PANDORA_CI_EXPECT_DRIVER  the database driver the suite must actually be
+#                             on. TestDatabase falls back to SQLite silently;
+#                             Database/MatrixLegTest fails if it did.
+#   PANDORA_CI_REQUIRES       capabilities (server-db, pgvector, s3) whose
+#                             tests must RUN here. Their skip sites fail
+#                             instead of skipping -- see
+#                             tests/Support/CiRequirements.php.
+#
+# Then bin/ci/assert-junit.php reads the JUnit report and fails the leg unless
+# the skipped count is exactly the one declared below and the named infra
+# files ran with nothing skipped. Pest exits 0 on a skip, so without this a leg
+# that stopped running reads as a leg that passed (Phase 9, criterion 22).
+#
+# When a test is added to a skipping file, the expected count moves with it:
+# that edit is deliberate friction. Read the step summary before changing it.
+
 jobs:
   sqlite:
     name: PHP ${{ matrix.php }} · Laravel ${{ matrix.laravel }} · sqlite
@@ -35,10 +53,25 @@ jobs:
             sleep 15
           done
           exit 1
-      - run: vendor/bin/pest --ci
+      - run: vendor/bin/pest --ci --log-junit build/junit.xml
         env:
           DB_CONNECTION: sqlite
           DB_DATABASE: ':memory:'
+          PANDORA_CI_EXPECT_DRIVER: sqlite
+      - name: Assert what ran
+        # Skipped here, and only here: 77 object-storage (no endpoint),
+        # 8 pgvector, 5 row-lock and 9 multi-process concurrency tests.
+        if: ${{ !cancelled() }}
+        run: >-
+          php bin/ci/assert-junit.php check build/junit.xml
+          --leg="sqlite-php${{ matrix.php }}" --expect-skipped=101
+          --require-ran=tests/Database/MatrixLegTest.php
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: junit-sqlite-php${{ matrix.php }}
+          path: build/junit.xml
+          if-no-files-found: error
 
   databases:
     name: ${{ matrix.db.name }}
@@ -46,17 +79,49 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Every server leg requires `server-db`: ExactlyOnceUnderLockTest and the
+        # multi-process concurrency tests must run, not skip. 85 = 77
+        # object-storage + 8 pgvector skips; the pgvector leg runs those 8.
         db:
-          - { name: mysql,      image: 'mysql:8.4',           port: 3306, conn: mysql }
-          - { name: mariadb,    image: 'mariadb:11',          port: 3306, conn: mariadb }
-          - { name: postgresql, image: 'postgres:17',         port: 5432, conn: pgsql }
+          - name: mysql
+            image: 'mysql:8.4'
+            port: 3306
+            conn: mysql
+            requires: server-db
+            skipped: 87
+            # TCP, not the socket: the image's init server listens on the
+            # socket only, so a socket ping reports ready before it is.
+            health: 'mysqladmin ping -h 127.0.0.1 -uroot -ppassword --silent'
+          - name: mariadb
+            image: 'mariadb:11'
+            port: 3306
+            conn: mariadb
+            requires: server-db
+            skipped: 87
+            # Ships with the image; waits for InnoDB, not just the port.
+            health: 'healthcheck.sh --connect --innodb_initialized'
+          - name: postgresql
+            image: 'postgres:17'
+            port: 5432
+            conn: pgsql
+            requires: server-db
+            skipped: 87
+            # TCP for the same reason as MySQL: initdb's server is socket-only.
+            health: 'pg_isready -h 127.0.0.1 -U postgres -d pandora'
           # The pgvector leg. Optional at runtime, mandatory here: Phase 4
           # produced seven defects and not one was reachable by the suite as
           # configured, and "optional, therefore untested" is that shape
-          # exactly. Memory/PgvectorTest SKIPS without this image rather than
-          # passing, so removing this leg makes the gap visible instead of
-          # silent.
-          - { name: pgvector,   image: 'pgvector/pgvector:pg17', port: 5432, conn: pgsql }
+          # exactly. Memory/PgvectorTest skips without the extension
+          # everywhere else; here it is REQUIRED, so a failed CREATE EXTENSION
+          # (which the migration deliberately swallows) fails the leg.
+          - name: pgvector
+            image: 'pgvector/pgvector:pg17'
+            port: 5432
+            conn: pgsql
+            requires: server-db,pgvector
+            skipped: 78
+            pgvector: true
+            health: 'pg_isready -h 127.0.0.1 -U postgres -d pandora'
     services:
       database:
         image: ${{ matrix.db.image }}
@@ -68,8 +133,10 @@ jobs:
           POSTGRES_PASSWORD: password
           POSTGRES_DB: pandora
         ports: ['${{ matrix.db.port }}:${{ matrix.db.port }}']
+        # A real readiness probe. `exit 0` reported healthy the moment the
+        # container started, so the first tests could race the server's init.
         options: >-
-          --health-cmd="exit 0" --health-interval=10s --health-timeout=5s --health-retries=10
+          --health-cmd="${{ matrix.db.health }}" --health-interval=5s --health-timeout=5s --health-retries=30
     steps:
       - uses: actions/checkout@v4
       - uses: shivammathur/setup-php@v2
@@ -91,7 +158,7 @@ jobs:
             sleep 15
           done
           exit 1
-      - run: vendor/bin/pest --ci
+      - run: vendor/bin/pest --ci --log-junit build/junit.xml
         env:
           DB_CONNECTION: ${{ matrix.db.conn }}
           DB_HOST: 127.0.0.1
@@ -99,6 +166,26 @@ jobs:
           DB_DATABASE: pandora
           DB_USERNAME: ${{ matrix.db.conn == 'pgsql' && 'postgres' || 'root' }}
           DB_PASSWORD: password
+          PANDORA_CI_EXPECT_DRIVER: ${{ matrix.db.conn }}
+          PANDORA_CI_REQUIRES: ${{ matrix.db.requires }}
+      - name: Assert what ran
+        if: ${{ !cancelled() }}
+        run: >-
+          php bin/ci/assert-junit.php check build/junit.xml
+          --leg="${{ matrix.db.name }}" --expect-skipped=${{ matrix.db.skipped }}
+          --require-ran=tests/Database/MatrixLegTest.php
+          --require-ran=tests/Database/UpgradeTest.php
+          --require-ran=tests/Security/ExactlyOnceUnderLockTest.php
+          --require-ran=tests/Queue/ConcurrentHarnessTest.php
+          --require-ran=tests/Performance/ConcurrentRunsTest.php
+          ${{ matrix.db.pgvector && '--require-ran=tests/Memory/PgvectorTest.php' || '' }}
+          ${{ matrix.db.pgvector && '--require-ran=tests/Database/PgvectorIndexNameTest.php' || '' }}
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: junit-${{ matrix.db.name }}
+          path: build/junit.xml
+          if-no-files-found: error
 
   # The object-storage leg. Optional at runtime, mandatory here, for the same
   # reason the pgvector leg is: "optional, therefore untested" is how a feature
@@ -106,9 +193,9 @@ jobs:
   # NOT used — it is the local driver wearing an object store's name, so a suite
   # green against it would be proving the local adapter twice.
   #
-  # StorageContractTest, KeyNormalisationTest and TenantPrefixTest SKIP without
-  # an endpoint rather than passing, so deleting this job makes the gap visible
-  # instead of silent.
+  # The object-storage tests SKIP without an endpoint rather than passing, and
+  # this leg REQUIRES `s3`, so here an endpoint that does not answer fails
+  # them instead -- a MinIO that never came up cannot read as green.
   #
   # MinIO runs as a STEP, not as a `services:` container, and the reason is a
   # scar: this leg used `bitnami/minio`, whose env vars started the server and
@@ -202,15 +289,37 @@ jobs:
             sleep 15
           done
           exit 1
-      - run: vendor/bin/pest --ci
+      - run: vendor/bin/pest --ci --log-junit build/junit.xml
         env:
           DB_CONNECTION: sqlite
           DB_DATABASE: ':memory:'
+          PANDORA_CI_EXPECT_DRIVER: sqlite
+          PANDORA_CI_REQUIRES: s3
           PANDORA_TEST_S3_ENDPOINT: http://127.0.0.1:9000
           PANDORA_TEST_S3_KEY: pandora
           PANDORA_TEST_S3_SECRET: pandora-secret
           PANDORA_TEST_S3_BUCKET: pandora-test
           PANDORA_TEST_S3_REGION: us-east-1
+      - name: Assert what ran
+        # 22 = 8 pgvector + 5 row-lock + 9 concurrency: this leg is SQLite.
+        if: ${{ !cancelled() }}
+        run: >-
+          php bin/ci/assert-junit.php check build/junit.xml
+          --leg=object-storage --expect-skipped=23
+          --require-ran=tests/Workspaces/StorageContractTest.php
+          --require-ran=tests/Workspaces/KeyNormalisationTest.php
+          --require-ran=tests/Workspaces/TenantPrefixTest.php
+          --require-ran=tests/Workspaces/ListingTest.php
+          --require-ran=tests/Workspaces/MimeTest.php
+          --require-ran=tests/Workspaces/QuotaTest.php
+          --require-ran=tests/Context/ObjectContextFileTest.php
+          --require-ran=tests/Workspaces/ObjectPrefixTest.php
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: junit-object-storage
+          path: build/junit.xml
+          if-no-files-found: error
 
   # One check name that stands for every leg above.
   #
@@ -234,6 +343,20 @@ jobs:
         run: |
           echo "A test leg did not succeed: ${{ join(needs.*.result, ', ') }}"
           exit 1
+      # Every leg runs the same suite, so every leg must report the same
+      # number of tests. A skip count cannot see a test that never registered
+      # -- a file that failed to load, a filter left in -- but a total can.
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: junit-*
+          path: reports
+      - name: Assert every leg ran the same tests
+        run: php bin/ci/assert-junit.php totals reports/*/junit.xml
       - name: Report
         run: |
           echo "Every leg green: ${{ join(needs.*.result, ', ') }}"

@@ -116,6 +116,7 @@ final class ChannelLink extends Component
 
         /** @var Collection<int, ChannelIdentity> $identities */
         $identities = ChannelIdentity::query()
+            ->with('account')
             ->where('linked_user_type', $user::class)
             ->where('linked_user_id', (string) $user->getAuthIdentifier())
             ->orderBy('linked_at')

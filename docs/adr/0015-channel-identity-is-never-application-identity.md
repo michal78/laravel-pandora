@@ -163,3 +163,33 @@ the email did not tell them.
 
 **A guest actor with zero abilities for unlinked participants.** Rejected — see decision 4. It reads
 as the cautious option and quietly creates sessions, context and cost for unauthenticated strangers.
+
+## Amendment — 2026-12-05 (v1 readiness): what shipped
+
+The core of this decision — no path from a channel identity to a host user except a link a human
+completed in both places, no guest seat, tenancy from the account — shipped and is tested. Three
+statements describe more than was built.
+
+- **Decision 1, "the raw participant payload".** `ChannelInbox` stores the external ID and a
+  length-bounded display name, and nothing else: `pandora_channel_identities.metadata` exists but is
+  never written, and `InboundMessage::$raw` is not persisted anywhere. The stronger half of the
+  decision — no column a channel filled in is consulted to find a host user — holds; there is simply
+  less of what the channel said on record than this claims.
+- **Decision 7, "labelled as foreign in the prompt the way tool results are".** It is not. Once the
+  sender is linked, the message text is dispatched as that user's turn in their conversation —
+  a plain user message, exactly as if it had been typed into the web chat. Only the context
+  providers for context files, the environment and memory wrap their content as `UntrustedBlock`.
+  What actually bounds a channel message is decision 4 (nothing runs for an unlinked sender) and
+  ADR-0007 (every tool authorizes against the linked user), so a channel message can never do more
+  than its sender could in the browser. It is not, however, marked to the model as less trusted
+  than the browser, and a message a linked user forwarded from somebody else carries that somebody
+  else's text at the user's trust level. Display names are escaped wherever rendered, as stated;
+  they reach the run as attribution metadata, not as prompt text.
+- **Attachments are dropped.** `InboundMessage::$attachments` is accepted from adapters and not
+  stored, shown or passed to the run. "Attachments … are content, never instruction" is true
+  vacuously.
+
+Decision 3 is now true under concurrency as well: until this date two simultaneous redemptions of
+one code could both succeed, the second re-pointing the identity at a different host user.
+Redemption is now a pair of conditional updates — the code only while unconsumed and unexpired, the
+identity only while unlinked at the epoch that was read (`Security/LinkCodeRedemptionRaceTest`).

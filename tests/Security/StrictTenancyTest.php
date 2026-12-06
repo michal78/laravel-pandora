@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Pandora\Agents\Agent;
+use Pandora\Core\Tenancy\NullTenantResolver;
 use Pandora\Core\Tenancy\TenantManager;
 use Pandora\Exceptions\MissingTenantContext;
 use Pandora\Tests\Support\MakesRuns;
@@ -90,7 +91,61 @@ it('leaves the explicit cross-tenant path alone when strict', function (): void 
 });
 
 it('reports strict tenancy in pandora:status', function (): void {
-    config()->set('pandora.tenancy.strict', true);
+    strictTenancy();
 
-    $this->artisan('pandora:status')->expectsOutputToContain('enabled (strict)')->assertSuccessful();
+    $this->artisan('pandora:status')->expectsOutputToContain('single-tenant, strict')->assertSuccessful();
+});
+
+/**
+ * `(bool) 'off'` is true. The strict switch used to be read with a plain cast,
+ * so `PANDORA_TENANCY_STRICT=off` (or `no`, or `0` -- which env() leaves as
+ * strings) turned strict mode ON, the opposite of what the operator wrote.
+ */
+it('reads the strict switch as an operator wrote it', function (mixed $value, bool $strict): void {
+    expect((new TenantManager(new NullTenantResolver, $value))->strict())->toBe($strict);
+})->with([
+    'off' => ['off', false],
+    'no' => ['no', false],
+    'string false' => ['false', false],
+    'string zero' => ['0', false],
+    'empty' => ['', false],
+    'null' => [null, false],
+    'on' => ['on', true],
+    'yes' => ['yes', true],
+    'string one' => ['1', true],
+    'bool true' => [true, true],
+    'int one' => [1, true],
+    'typo falls back to off' => ['sometimes', false],
+]);
+
+/**
+ * `pandora.tenancy.enabled` gates nothing in the package. Status used to print
+ * "enabled" from it alone, describing multi-tenancy that was not happening:
+ * tenancy is the bound resolver, and the null resolver is single-tenant.
+ */
+it('does not report tenancy as enabled from the unused enabled flag', function (): void {
+    config()->set('pandora.tenancy.enabled', true);
+    strictTenancy(false);
+
+    $this->artisan('pandora:status')
+        ->expectsOutputToContain('single-tenant')
+        ->doesntExpectOutputToContain('multi-tenant')
+        ->assertSuccessful();
+});
+
+/**
+ * The container builds the manager, so the switch has to reach it unconverted:
+ * a `(bool)` cast in the binding turned `off` into strict mode before the
+ * manager ever saw the word.
+ */
+it('reads the configured strict switch through the container binding', function (): void {
+    config()->set('pandora.tenancy.strict', 'off');
+    app()->forgetInstance(TenantManager::class);
+
+    expect(app(TenantManager::class)->strict())->toBeFalse();
+
+    config()->set('pandora.tenancy.strict', 'on');
+    app()->forgetInstance(TenantManager::class);
+
+    expect(app(TenantManager::class)->strict())->toBeTrue();
 });

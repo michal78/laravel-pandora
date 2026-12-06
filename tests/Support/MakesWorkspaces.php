@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pandora\Tests\Support;
 
+use Aws\Exception\AwsException;
 use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Support\Facades\Storage;
 use Pandora\Audit\AuditLogger;
@@ -94,12 +95,12 @@ trait MakesWorkspaces
     {
         $endpoint = env('PANDORA_TEST_S3_ENDPOINT');
 
-        if (! is_string($endpoint) || $endpoint === '') {
-            test()->markTestSkipped(
-                'No S3-compatible endpoint configured. Set PANDORA_TEST_S3_ENDPOINT to run the '
-                .'object-storage leg; CI runs it against MinIO.',
-            );
-        }
+        CiRequirements::current()->skipUnless(
+            's3',
+            is_string($endpoint) && $endpoint !== '',
+            'No S3-compatible endpoint configured. Set PANDORA_TEST_S3_ENDPOINT to run the '
+            .'object-storage leg; CI runs it against MinIO.',
+        );
 
         $bucket = (string) (env('PANDORA_TEST_S3_BUCKET') ?: 'pandora-test');
 
@@ -121,19 +122,28 @@ trait MakesWorkspaces
         return 'pandora_objects';
     }
 
+    /**
+     * Make sure the bucket exists, or skip when the endpoint does not answer.
+     *
+     * Only an SDK error counts as "did not answer". This used to catch any
+     * Throwable and skip, which turned a typo in this trait, a missing class
+     * or a broken credential into 77 skipped tests on the one leg that exists
+     * to run them. On a leg that requires `s3` even an SDK error fails.
+     */
     private function ensureBucket(string $bucket): void
     {
         /** @var FilesystemAdapter $disk */
         $disk = Storage::disk('pandora_objects');
+        $client = $disk->getClient();
 
         try {
-            $client = $disk->getClient();
-
             if (! $client->doesBucketExist($bucket)) {
                 $client->createBucket(['Bucket' => $bucket]);
             }
-        } catch (\Throwable $e) {
-            test()->markTestSkipped(
+        } catch (AwsException $e) {
+            CiRequirements::current()->skipUnless(
+                's3',
+                false,
                 'The configured S3 endpoint did not answer: '.$e->getMessage(),
             );
         }

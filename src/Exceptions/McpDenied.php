@@ -39,11 +39,16 @@ final class McpDenied extends PandoraException
         );
     }
 
-    public static function invalidNamespace(string $namespace): self
+    /**
+     * The separator is named because it is configurable and, by default, the
+     * dash -- which the pattern otherwise allows. Telling an operator "dash is
+     * fine" about a namespace refused for containing one sends them round.
+     */
+    public static function invalidNamespace(string $namespace, string $separator = '-'): self
     {
         return new self(
             "[{$namespace}] is not a usable MCP namespace. Use lowercase letters, digits, "
-                .'underscore and dash, starting with a letter.',
+                ."underscore and dash, starting with a letter, and never the namespace separator [{$separator}].",
             'invalid_namespace',
         );
     }
@@ -121,6 +126,34 @@ final class McpDenied extends PandoraException
                 .'refused. An endpoint is operator-configured; a server that could redirect it '
                 .'would be choosing where this application connects.',
             'redirected',
+        );
+    }
+
+    /**
+     * Two global servers would share a namespace or slug.
+     *
+     * Refused in the application because the unique index cannot refuse it:
+     * NULL tenant ids are distinct to every engine's unique constraint.
+     */
+    public static function duplicateIdentity(string $column, string $value): self
+    {
+        return new self(
+            "Another global MCP server already uses the {$column} [{$value}]. A {$column} must be "
+                .'unique, or the remote tools derived from it cannot be told apart.',
+            'duplicate_identity',
+        );
+    }
+
+    /**
+     * A namespaced name matched more than one tool, and nothing narrowed it to
+     * one. Refused rather than resolved to whichever row came back first.
+     */
+    public static function ambiguous(string $namespacedName): self
+    {
+        return new self(
+            "[{$namespacedName}] matches more than one discovered MCP tool. Give each server a "
+                .'unique namespace and run discovery again.',
+            'ambiguous',
         );
     }
 

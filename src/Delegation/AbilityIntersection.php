@@ -6,6 +6,7 @@ namespace Pandora\Delegation;
 
 use Illuminate\Contracts\Config\Repository as Config;
 use Pandora\Agents\Agent;
+use Pandora\Mcp\RemoteToolResolver;
 use Pandora\Runs\Run;
 use Pandora\Tools\Tool;
 use Pandora\Tools\ToolReference;
@@ -38,6 +39,7 @@ final class AbilityIntersection
     public function __construct(
         private readonly ToolRegistry $registry,
         private readonly Config $config,
+        private readonly RemoteToolResolver $remote,
     ) {}
 
     /**
@@ -56,9 +58,61 @@ final class AbilityIntersection
             $this->abilitiesOfAgent($childAgent),
         ));
 
+        $intersection = $this->sameRemoteTool($intersection, $parentAgent, $childAgent);
+
         sort($intersection);
 
         return $intersection;
+    }
+
+    /**
+     * Drop every remote name that does not mean the same tool to both sides.
+     *
+     * A remote name is not necessarily one tool: before shared global
+     * namespaces were refused, two servers could both offer
+     * `ledger-lookup_invoice`, and `RemoteToolResolver` picks the row by each
+     * agent's own approvals. Matching on the name alone let a child approved
+     * for server B's tool inherit the parent's approval of server A's, and
+     * call B. So a remote name survives only if both agents' approvals point
+     * at exactly one tool, and the same one; anything else fails closed.
+     *
+     * The parent's side is read from the parent AGENT's approvals even when
+     * the parent run carries a frozen list: that list holds only names, and a
+     * name the parent's agent no longer holds approval for is one it cannot
+     * pass on.
+     *
+     * @param list<string> $names
+     * @return list<string>
+     */
+    private function sameRemoteTool(array $names, Agent $parentAgent, Agent $childAgent): array
+    {
+        $parentTools = $this->remoteToolIds($parentAgent);
+        $childTools = $this->remoteToolIds($childAgent);
+
+        return array_values(array_filter($names, static function (string $name) use ($parentTools, $childTools): bool {
+            if (! isset($parentTools[$name]) && ! isset($childTools[$name])) {
+                return true; // not a remote tool
+            }
+
+            $parent = $parentTools[$name] ?? [];
+            $child = $childTools[$name] ?? [];
+
+            return count($parent) === 1 && $parent === $child;
+        }));
+    }
+
+    /**
+     * @return array<string, list<string>> namespaced name => approved tool ids
+     */
+    private function remoteToolIds(Agent $agent): array
+    {
+        $ids = [];
+
+        foreach ($this->remote->available($agent) as $tool) {
+            $ids[$tool->name()][] = (string) $tool->tool->getKey();
+        }
+
+        return array_map(static fn (array $list): array => array_values(array_unique($list)), $ids);
     }
 
     /**
@@ -82,7 +136,8 @@ final class AbilityIntersection
     }
 
     /**
-     * The tool names an AGENT may request -- authorization layer 2, resolved.
+     * The tool names an AGENT may request -- authorization layer 2, resolved,
+     * plus the remote tools it holds a live approval for.
      *
      * Deny beats allow, exactly as the gatekeeper reads it, and the
      * always-available tools are folded in so that a child does not lose the
@@ -106,6 +161,18 @@ final class AbilityIntersection
                     && ! ToolReference::matches($tool, $denied),
             ),
         );
+
+        // Remote tools are granted by approval rather than by the allowlist,
+        // so they are folded in from the approvals -- still subject to the
+        // deny list, exactly as the gatekeeper reads it. Leaving them out
+        // would make every remote tool unreachable from a delegated run;
+        // letting the gatekeeper skip the intersection for them instead was
+        // the hole: a child reached remote tools its parent never held.
+        foreach ($this->remote->available($agent) as $tool) {
+            if (! ToolReference::matches($tool, $denied)) {
+                $names[] = $tool->name();
+            }
+        }
 
         return array_values(array_unique($names));
     }

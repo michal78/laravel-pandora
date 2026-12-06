@@ -13,10 +13,8 @@ use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Carbon;
 use Pandora\Automation\Automation;
 use Pandora\Automation\AutomationDispatcher;
-use Pandora\Automation\AutonomyBudget;
 use Pandora\Core\Actor\ActorManager;
 use Pandora\Core\Tenancy\TenantManager;
-use Pandora\Exceptions\PandoraException;
 
 /**
  * Turn one claimed occurrence into a run, off the scheduler's thread.
@@ -28,8 +26,13 @@ use Pandora\Exceptions\PandoraException;
  *
  * Retrying this job is safe and does nothing twice. The occurrence key is
  * carried on the payload rather than recomputed, so a retry claims the same
- * key, the unique index refuses it, and the dispatcher returns null. That is
+ * key and the unique index refuses it -- unless the earlier attempt FAILED, in
+ * which case the dispatcher re-claims that one row and tries again. That is
  * the property the queue's at-least-once delivery makes necessary.
+ *
+ * Failures are recorded and counted by the dispatcher, for every exception
+ * class rather than only Pandora's: a QueryException is exactly the kind of
+ * failure a retry policy exists to notice.
  */
 final class RunAutomation implements ShouldQueue
 {
@@ -83,9 +86,8 @@ final class RunAutomation implements ShouldQueue
         TenantManager $tenants,
         ActorManager $actors,
         AutomationDispatcher $dispatcher,
-        AutonomyBudget $autonomy,
     ): void {
-        $this->withPandoraContext($tenants, $actors, function () use ($dispatcher, $autonomy): void {
+        $this->withPandoraContext($tenants, $actors, function () use ($dispatcher): void {
             /** @var Automation|null $automation */
             $automation = Automation::query()->find($this->automationId);
 
@@ -96,49 +98,18 @@ final class RunAutomation implements ShouldQueue
                 return;
             }
 
-            try {
-                $dispatcher->dispatch(
-                    automation: $automation,
-                    occurrence: $this->occurrenceAt(),
-                    payload: $this->payload,
-                    idempotencyKey: $this->idempotencyKey,
-                    synchronous: $this->synchronous,
-                );
-            } catch (PandoraException $e) {
-                $this->recordFailure($automation, $autonomy, $e);
-
-                throw $e;
-            }
+            $dispatcher->dispatch(
+                automation: $automation,
+                occurrence: $this->occurrenceAt(),
+                payload: $this->payload,
+                idempotencyKey: $this->idempotencyKey,
+                synchronous: $this->synchronous,
+            );
         });
     }
 
     private function occurrenceAt(): CarbonInterface
     {
         return $this->occurrence === '' ? Carbon::now() : Carbon::parse($this->occurrence);
-    }
-
-    /**
-     * Count a dispatch failure against the retry policy.
-     *
-     * Distinct from the RUN failing: a run that fails is the agent's business
-     * and shows on its trace. This counts the automation failing to produce a
-     * run at all, which is a configuration problem, and enough of them in a
-     * row mean continuing to try is no longer diagnosis.
-     */
-    private function recordFailure(Automation $automation, AutonomyBudget $autonomy, PandoraException $e): void
-    {
-        $failures = $automation->consecutive_failures + 1;
-
-        $automation->forceFill(['consecutive_failures' => $failures])->save();
-
-        $limit = $automation->failureLimit();
-
-        if ($limit !== null && $failures >= $limit) {
-            $autonomy->disable($automation, sprintf(
-                'Disabled after %d consecutive failures. The last was: %s',
-                $failures,
-                $e->getMessage(),
-            ));
-        }
     }
 }

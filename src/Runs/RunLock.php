@@ -21,9 +21,10 @@ use Pandora\Runs\Enums\RunState;
  *   2. A database ownership lease (`owner_token` + `owner_expires_at`) -- the
  *      authority. Survives a cache flush and works on every driver.
  *
- * The lease TTL always exceeds the per-iteration timeout, so a lease cannot
+ * The lease TTL must exceed the queue worker's `--timeout`, so a lease cannot
  * expire while a worker is still legitimately holding it. A run whose lease
- * HAS expired while still `running` is stalled, and the health check recovers it.
+ * HAS expired while still `running` is stalled. Nothing recovers it automatically:
+ * `pandora:status` reports it, and an operator cancels or re-dispatches it.
  */
 final class RunLock
 {

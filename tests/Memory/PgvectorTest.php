@@ -14,6 +14,7 @@ use Pandora\Memory\MemoryQuery;
 use Pandora\Memory\MemoryRetriever;
 use Pandora\Memory\MemoryScopeSet;
 use Pandora\Memory\Vector\PgvectorStore;
+use Pandora\Tests\Support\CiRequirements;
 
 /**
  * Phase 5, criterion 17 -- the pgvector adapter, exercised for real.
@@ -29,9 +30,11 @@ use Pandora\Memory\Vector\PgvectorStore;
  * the whole phase was written to avoid.
  */
 beforeEach(function (): void {
-    if (DB::connection()->getDriverName() !== 'pgsql') {
-        test()->markTestSkipped('pgvector requires PostgreSQL; the CI matrix runs this leg.');
-    }
+    CiRequirements::current()->skipUnless(
+        'pgvector',
+        DB::connection()->getDriverName() === 'pgsql',
+        'pgvector requires PostgreSQL; the CI matrix runs this leg.',
+    );
 
     $this->embeddings = new HashEmbeddingProvider(
         (int) config('pandora.memory.embeddings.dimensions', 256),
@@ -39,9 +42,13 @@ beforeEach(function (): void {
 
     $this->store = new PgvectorStore(DB::connection(), 'pandora_embeddings');
 
-    if (! $this->store->isAvailable()) {
-        test()->markTestSkipped('The vector extension is not installed on this PostgreSQL server.');
-    }
+    // The migration that installs the extension is deliberately non-fatal, so
+    // on the pgvector leg this is the only place a failed install surfaces.
+    CiRequirements::current()->skipUnless(
+        'pgvector',
+        $this->store->isAvailable(),
+        'The vector extension is not installed on this PostgreSQL server.',
+    );
 
     $this->embedder = new MemoryEmbedder($this->embeddings, $this->store);
     $this->scopes = MemoryScopeSet::of([

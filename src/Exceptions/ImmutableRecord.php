@@ -13,6 +13,6 @@ final class ImmutableRecord extends PandoraException
 
     public static function cannotDelete(string $model, string $id): self
     {
-        return new self("[{$model}] is append-only and can only be removed by the retention pruner (id {$id}).");
+        return new self("[{$model}] is append-only and cannot be deleted through the model (id {$id}).");
     }
 }

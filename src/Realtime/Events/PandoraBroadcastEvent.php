@@ -10,6 +10,7 @@ use Illuminate\Broadcasting\PrivateChannel;
 use Illuminate\Contracts\Broadcasting\ShouldBroadcastNow;
 use Illuminate\Foundation\Events\Dispatchable;
 use Illuminate\Queue\SerializesModels;
+use Pandora\Support\ConfigFlag;
 use Pandora\Support\Redactor;
 
 /**
@@ -85,7 +86,7 @@ abstract class PandoraBroadcastEvent implements ShouldBroadcastNow
      */
     public function broadcastWhen(): bool
     {
-        return (bool) config('pandora.realtime.enabled', true);
+        return ConfigFlag::cast(config('pandora.realtime.enabled'), true);
     }
 
     protected function correlationId(): ?string

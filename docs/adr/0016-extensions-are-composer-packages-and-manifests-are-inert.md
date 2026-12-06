@@ -48,7 +48,7 @@ authorization bug is arbitrary execution.
     "pandora": {
       "name": "Slack",
       "description": "Slack as a Pandora channel.",
-      "provides": { "channels": ["slack"], "tools": ["slack.post_message"] },
+      "provides": { "channels": ["slack"], "tools": ["slack_post_message"] },
       "requires": { "pandora": "^1.0" },
       "documentation": "https://…"
     }
@@ -146,3 +146,19 @@ terms of its own inspection.
 
 **Slack inside this repository under `extensions/`.** Rejected — see decision 7. It proves the
 extension works; it does not prove the seam exists, and the seam is what Phase 8 is for.
+
+## Amendment — 2026-12-05 (v1 readiness)
+
+The decisions stand. Two details are corrected.
+
+- **The contract count.** "Thirteen contracts" was the count when this was written. `src/Contracts/`
+  holds fifteen today: `ActorResolver`, `AgentDefinition`, `AuditTrail` (added in v0.2.2),
+  `Channel`, `ChatProvider`, `ContextProvider`, `CredentialResolver`, `EmbeddingProvider`,
+  `ModelCatalogProvider`, `ModelRouter`, `Provider`, `StreamingProvider`, `TenantResolver`,
+  `ToolPolicy` and `VectorStore`. The architecture test asserts every one is an interface.
+- **The manifest example's tool name.** The example under decision 3 originally declared
+  `slack.post_message`, and has been changed to `slack_post_message`. A tool an extension registers
+  is a core tool, and its name is sent to the model provider as a function name; OpenAI and
+  Anthropic both accept only `^[a-zA-Z0-9_-]+$`, so a dotted name fails at the provider. A core
+  tool name also may not contain the MCP namespace separator (`-` by default, ADR-0014's
+  amendment), which `ToolRegistry` refuses at registration. Underscores are the safe choice.

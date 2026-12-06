@@ -5,6 +5,53 @@ claimed to pass were run; output is quoted where it matters.
 
 ---
 
+## 2026-12-05 — The v1.0 readiness audit
+
+One branch, `release/v1-readiness`, aimed at taking Phase 9 as close to 1.0 as one PR can. Every
+source file was read; each module was then audited against the open criteria and against its own
+docs. **33 of 34 criteria**: 22 and 23 were accepted on PR #28's green GitHub run; 34 waits on a person.
+
+```
+vendor/bin/pest (sqlite)   -> see the PR; every new test was run with its fix reverted and failed
+vendor/bin/pint --test     -> passed
+vendor/bin/phpstan         -> no errors, no new ignore entries
+```
+
+**The audit found more than it was looking for.** The criteria asked for performance tests, CI
+honesty and documentation. Reading every file to write them found security defects in almost every
+module, and the recurring shape was the one the threat audit named: a docblock or a guide stating a
+guarantee, and nothing asserting it.
+
+- Pandora's own MCP server decided tool calls outside `ToolGatekeeper`, so an exposed `high` tool
+  ran with no approval.
+- Automations on the `sync` queue, and delegated children of autonomous runs, ran with no autonomy
+  level at all: the level was written after the run had finished, or never.
+- Approved remote tools skipped the deny list and the delegation intersection.
+- The run pages showed and cancelled other users' runs, and showed tool I/O without
+  `tools.io.view`; prompts travelled in the Livewire snapshot to users without `prompts.view`.
+- Link codes could be redeemed twice; the agent registry could return another tenant's agent in a
+  long-lived worker; the framework's safety preamble could be dropped by the context budget.
+
+**Criteria 26 and 28 each found the page they test loading everything**: every message on every
+poll, every step unpaginated. **Criterion 22 found every infrastructure leg able to go green with
+its infrastructure missing**, and the release workflow able to publish `v1.0.0-rc.1` as `v1.0.0`.
+**Criterion 30**, run as "execute every command a guide prints", found the last three security
+defects.
+
+What was deliberately left alone is in the support statement's *Known limitations* and *Shipped
+untested* sections. The largest, that the packaged UI polled and loaded no Echo client, was closed
+later on the same branch: the UI polls by default and updates live over broadcasting when
+`pandora.ui.vite` (or `ui.head_view`) names the host's Echo client. A browser on real Reverb is
+verified by hand only (`phase-9-walkthrough.md`, section 1).
+
+**Writing the walkthrough found three more**, also fixed on the branch. Pandora's MCP client never
+sent `initialize`, so spec-compliant servers refused it; it now speaks the lifecycle on both
+transports, proven against a strict stub server and not yet against a real one. A requester had no
+button for their own confirmation, and once they had one, could have widened it into a standing
+approval. `VersionTest` read `## v1.0.0-rc.1` as `1.0.0`.
+
+---
+
 ## 2026-10-28 — The second install
 
 The eleventh Phase 9 session, on `phase-9/install-and-upgrade`. Criteria 18, 24, 25 and 29 — the

@@ -37,7 +37,7 @@
                             <td class="pd-muted">{{ $run->input_tokens + $run->output_tokens }}</td>
                             <td class="pd-faint">{{ $run->created_at?->diffForHumans() }}</td>
                             <td style="white-space: nowrap">
-                                @if (! $run->state->isTerminal())
+                                @if (! $run->state->isTerminal() && \Pandora\UI\RunAccess::canCancel($run))
                                     <x-pandora::button variant="danger" size="sm"
                                                        wire:click="cancel('{{ $run->getKey() }}')"
                                                        wire:key="cancel-{{ $run->getKey() }}">Cancel</x-pandora::button>

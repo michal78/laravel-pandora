@@ -11,6 +11,7 @@ use Pandora\Messages\Enums\MessageType;
 use Pandora\Messages\Enums\StreamingState;
 use Pandora\Providers\Data\ToolCall;
 use Pandora\Runs\Run;
+use Pandora\Support\Concerns\AppendsInSequence;
 
 /**
  * Creates messages and applies streamed deltas.
@@ -22,6 +23,8 @@ use Pandora\Runs\Run;
  */
 final class MessageWriter
 {
+    use AppendsInSequence;
+
     private string $buffer = '';
 
     private ?float $lastFlushAt = null;
@@ -231,7 +234,12 @@ final class MessageWriter
      */
     private function create(Conversation $conversation, array $attributes): Message
     {
-        return $this->connection->transaction(function () use ($conversation, $attributes): Message {
+        // Sequenced under a lock on the conversation, with a retry if the
+        // unique (conversation_id, sequence) index still refuses -- two writers
+        // to one conversation must queue, not fail. See AppendsInSequence.
+        return $this->appendInSequence($this->connection, function () use ($conversation, $attributes): Message {
+            Conversation::acrossAllTenants()->whereKey($conversation->getKey())->toBase()->lockForUpdate()->value('id');
+
             /** @var Message $message */
             $message = Message::query()->create($attributes + [
                 'conversation_id' => $conversation->getKey(),

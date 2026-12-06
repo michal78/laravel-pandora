@@ -124,3 +124,13 @@ workspace has to be able to answer.
 - A test suite for the object path needs a real S3-compatible endpoint. MinIO in CI, the same way
   the pgvector leg runs against `pgvector/pg17`, since a mocked S3 proves only that the mock agrees
   with itself.
+
+## Amendment — 2026-12-05 (v1 readiness): an unknown disk is refused
+
+Decision 2 shipped with a hole that contradicted it. A workspace (or a `pandora.workspaces.roots`
+entry) naming a disk that had no driver configured in `filesystems.disks` — usually a typo — was
+treated as local, so a misspelled `s3` disk wrote the workspace to the filesystem of whichever
+container served the request: precisely the silent divergence this ADR rejects. Since this date
+`StorageFactory::isLocalDisk()` refuses such a disk with `WorkspaceDenied::diskNotConfigured`
+(`disk_not_configured`). An empty `disk` column still means local, as "Local is the default when no
+disk is named" says. Whether a disk is local is decided by its configured driver, never its name.

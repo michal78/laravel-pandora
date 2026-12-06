@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Pandora\Exceptions\InvalidConfiguration;
+use Pandora\Exceptions\McpDenied;
 use Pandora\Mcp\Discovery;
 use Pandora\Mcp\McpServer;
 use Pandora\Mcp\McpTool;
@@ -179,4 +180,9 @@ it('recognises the remote shape without deciding which tool it is', function ():
     // Deciding WHICH remote tool it is stays an exact database match.
     expect(Namespacing::looksRemote('ledger-lookup_invoice'))->toBeTrue()
         ->and(Namespacing::looksRemote('request_approval'))->toBeFalse();
+});
+
+it('names the separator when it refuses a namespace containing it', function (): void {
+    expect(fn () => Namespacing::qualify('has-dash', 'tool'))
+        ->toThrow(McpDenied::class, 'never the namespace separator [-]');
 });

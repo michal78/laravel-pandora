@@ -87,7 +87,7 @@ final class Namespacing
     public static function qualify(string $namespace, string $remoteName): string
     {
         if (! self::isValidNamespace($namespace)) {
-            throw McpDenied::invalidNamespace($namespace);
+            throw McpDenied::invalidNamespace($namespace, self::separator());
         }
 
         if (! self::isPublishableRemoteName($remoteName)) {

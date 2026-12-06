@@ -139,12 +139,12 @@ it('records a successful call', function (): void {
     expect(AuditLog::query()->where('action', 'mcp.server_call')->count())->toBe(1);
 });
 
-it('serves nothing but tools/list and tools/call', function (): void {
+it('serves no resources, prompts or sampling', function (): void {
     Gate::define('probe.call', static fn (): bool => true);
 
     $this->actingAsUser();
 
-    foreach (['resources/list', 'prompts/list', 'sampling/createMessage', 'initialize'] as $method) {
+    foreach (['resources/list', 'prompts/list', 'sampling/createMessage'] as $method) {
         expect(($this->rpc)($method)->json('error.code'))->toBe(-32601);
     }
 });

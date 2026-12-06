@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Pandora\UI;
 
+use Pandora\Support\ConfigFlag;
+
 /**
  * Whether a built-but-unreleased surface is reachable.
  *
@@ -20,7 +22,7 @@ final class Feature
 {
     public static function enabled(string $key): bool
     {
-        return (bool) config('pandora.features.'.$key, false);
+        return ConfigFlag::cast(config('pandora.features.'.$key), false);
     }
 
     public static function disabled(string $key): bool

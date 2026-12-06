@@ -3,7 +3,9 @@
 declare(strict_types=1);
 
 use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Bus;
+use Pandora\Automation\AutomationRun;
 use Pandora\Automation\Enums\AutomationTrigger;
 use Pandora\Automation\EventTriggerRegistry;
 use Pandora\Jobs\RunAutomation;
@@ -236,4 +238,43 @@ it('re-reads the event class list when an automation is saved', function (): voi
     ]);
 
     expect($this->registry->eventClasses())->toContain(OrderShipped::class);
+});
+
+it('gives two distinct events in the same second a run each', function (): void {
+    // The occurrence key used to be automation + current second, so the
+    // second event of a busy second claimed the first one's key and was
+    // silently merged into it.
+    Carbon::setTestNow('2026-07-01 09:00:00.100');
+
+    $automation = AutomationFactory::make([
+        'trigger_type' => AutomationTrigger::Event->value,
+        'cron_expression' => null,
+        'event_class' => OrderShipped::class,
+        'concurrency_policy' => 'allow',
+    ]);
+
+    $this->registry->listen();
+    $this->events->dispatch(new OrderShipped('ORD-1'));
+
+    Carbon::setTestNow('2026-07-01 09:00:00.900');
+    $this->events->dispatch(new OrderShipped('ORD-2'));
+
+    expect(AutomationRun::query()->where('automation_id', $automation->getKey())->count())->toBe(2)
+        ->and(Run::query()->where('automation_id', $automation->getKey())->count())->toBe(2);
+});
+
+it('still claims one occurrence when the same event object is handled twice', function (): void {
+    $automation = AutomationFactory::make([
+        'trigger_type' => AutomationTrigger::Event->value,
+        'cron_expression' => null,
+        'event_class' => OrderShipped::class,
+        'concurrency_policy' => 'allow',
+    ]);
+
+    $event = new OrderShipped('ORD-1');
+
+    $this->registry->handle(OrderShipped::class, $event);
+    $this->registry->handle(OrderShipped::class, $event);
+
+    expect(AutomationRun::query()->where('automation_id', $automation->getKey())->count())->toBe(1);
 });

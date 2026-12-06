@@ -10,6 +10,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Pandora\Agents\Agent;
 use Pandora\Core\Tenancy\Concerns\BelongsToTenant;
 use Pandora\Support\Concerns\PandoraModel;
+use Pandora\Tools\ToolReference;
+use Pandora\Tools\ToolRegistry;
 
 /**
  * A reusable body of instructions an agent can be given.
@@ -102,9 +104,16 @@ final class Skill extends Model
      * it would make the skill the authority on what an agent may do, which is
      * exactly backwards.
      *
+     * Answered with the gatekeeper's own reference semantics (ToolReference),
+     * against the registry: `group:` grants, aliases and `name@version` count
+     * as allowed, a deny entry beats the allowlist, and a requirement naming a
+     * tool that is not registered is unmet. A plain string diff got all four
+     * wrong. Run-time layers (tenant rules, a delegated parent's intersection)
+     * are not consulted -- there is no run here to consult them for.
+     *
      * @return list<string>
      */
-    public function unmetToolRequirements(Agent $agent): array
+    public function unmetToolRequirements(Agent $agent, ?ToolRegistry $registry = null): array
     {
         $required = $this->required_tools ?? [];
 
@@ -112,10 +121,25 @@ final class Skill extends Model
             return [];
         }
 
-        /** @var array{allow?: list<string>} $policy */
-        $policy = $agent->tool_policy ?? [];
-        $allowed = $policy['allow'] ?? [];
+        $registry ??= app(ToolRegistry::class);
 
-        return array_values(array_diff($required, $allowed));
+        /** @var list<string> $always */
+        $always = config('pandora.tools.always_available', []);
+
+        $unmet = [];
+
+        foreach ($required as $reference) {
+            $tool = $registry->find($reference);
+
+            $callable = $tool !== null
+                && ! ToolReference::matches($tool, $agent->deniedTools())
+                && (ToolReference::matches($tool, $agent->allowedTools()) || ToolReference::matches($tool, $always));
+
+            if (! $callable) {
+                $unmet[] = $reference;
+            }
+        }
+
+        return $unmet;
     }
 }

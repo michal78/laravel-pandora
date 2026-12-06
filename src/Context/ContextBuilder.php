@@ -6,6 +6,7 @@ namespace Pandora\Context;
 
 use Illuminate\Contracts\Container\Container;
 use Pandora\Contracts\ContextProvider;
+use Pandora\Exceptions\InvalidConfiguration;
 use Pandora\Providers\Data\ChatMessage;
 use Pandora\Support\Redactor;
 
@@ -16,6 +17,12 @@ use Pandora\Support\Redactor;
  * Providers are ordered by configuration, not by priority negotiation: an
  * explicit list is easier to reason about than an implicit ranking, and the
  * order is exactly what appears on the trace.
+ *
+ * A section marked `required` (the framework preamble and agent instructions)
+ * is never dropped. Its tokens are reserved before any optional section is
+ * considered, so a host that lists a large provider ahead of it cannot crowd it
+ * out; if the required sections alone exceed the budget the run fails with a
+ * classified InvalidConfiguration rather than going out without its boundary.
  */
 final class ContextBuilder
 {
@@ -42,6 +49,9 @@ final class ContextBuilder
         }
     }
 
+    /**
+     * @throws InvalidConfiguration when the required sections alone do not fit
+     */
     public function build(ContextRequest $request): BuiltContext
     {
         $messages = [];
@@ -49,19 +59,38 @@ final class ContextBuilder
         $omitted = [];
         $used = 0;
 
+        /** @var list<array{key: string, section: ContextSection|null}> $sections */
+        $sections = [];
+
         foreach ($this->providers as $providerClass) {
             /** @var ContextProvider $provider */
             $provider = $this->container->make($providerClass);
 
-            $section = $provider->provide($request);
+            $sections[] = ['key' => $provider->key(), 'section' => $provider->provide($request)];
+        }
 
+        // Reserve the required sections first, wherever they sit in the list.
+        $reserved = array_sum(array_map(
+            static fn (array $entry): int => $entry['section'] !== null && $entry['section']->required
+                ? $entry['section']->estimatedTokens
+                : 0,
+            $sections,
+        ));
+
+        if ($reserved > $request->tokenBudget) {
+            throw InvalidConfiguration::requiredContextExceedsBudget($request->agent->slug, $reserved, $request->tokenBudget);
+        }
+
+        foreach ($sections as ['key' => $key, 'section' => $section]) {
             if ($section === null) {
-                $omitted[] = ['key' => $provider->key(), 'reason' => 'no_content'];
+                $omitted[] = ['key' => $key, 'reason' => 'no_content'];
 
                 continue;
             }
 
-            if ($used + $section->estimatedTokens > $request->tokenBudget) {
+            if ($section->required) {
+                $reserved -= $section->estimatedTokens;
+            } elseif ($used + $reserved + $section->estimatedTokens > $request->tokenBudget) {
                 $omitted[] = ['key' => $section->key, 'reason' => 'budget_exhausted'];
 
                 continue;
@@ -123,6 +152,6 @@ final class ContextBuilder
             $section->messages,
         );
 
-        return new ContextSection($section->key, $messages, $section->estimatedTokens);
+        return new ContextSection($section->key, $messages, $section->estimatedTokens, $section->required);
     }
 }

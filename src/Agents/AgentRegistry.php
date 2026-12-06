@@ -7,6 +7,7 @@ namespace Pandora\Agents;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Collection;
 use Pandora\Contracts\AgentDefinition;
+use Pandora\Core\Tenancy\TenantManager;
 use Pandora\Exceptions\AgentNotFound;
 
 /**
@@ -22,10 +23,22 @@ final class AgentRegistry
     /** @var array<string, class-string<AgentDefinition>> */
     private array $definitions = [];
 
-    /** @var array<string, Agent> */
+    /**
+     * Resolved agents, keyed by tenant AND slug. Slugs are unique only per
+     * tenant, and this registry is a singleton that outlives a tenant switch
+     * (a queue worker, a console loop, Octane). Keying by slug alone handed
+     * one tenant's agent to the next tenant asking for the same slug.
+     *
+     * @var array<string, Agent>
+     */
     private array $cache = [];
 
-    private bool $synced = false;
+    /**
+     * Tenants whose class definitions have been synchronised.
+     *
+     * @var array<string, true>
+     */
+    private array $synced = [];
 
     public function __construct(
         private readonly Container $container,
@@ -38,7 +51,12 @@ final class AgentRegistry
     {
         $slug = $this->slugFor($definition);
         $this->definitions[$slug] = $definition;
-        unset($this->cache[$slug]);
+
+        foreach (array_keys($this->cache) as $key) {
+            if (str_ends_with($key, "\0".$slug)) {
+                unset($this->cache[$key]);
+            }
+        }
 
         return $this;
     }
@@ -71,12 +89,14 @@ final class AgentRegistry
 
     public function get(string $slug): Agent
     {
-        if (isset($this->cache[$slug])) {
-            return $this->cache[$slug];
+        $key = $this->cacheKey($slug);
+
+        if (isset($this->cache[$key])) {
+            return $this->cache[$key];
         }
 
         if (isset($this->definitions[$slug])) {
-            return $this->cache[$slug] = $this->syncDefinition($slug, $this->definitions[$slug]);
+            return $this->cache[$key] = $this->syncDefinition($slug, $this->definitions[$slug]);
         }
 
         /** @var Agent|null $agent */
@@ -86,7 +106,7 @@ final class AgentRegistry
             throw AgentNotFound::slug($slug);
         }
 
-        return $this->cache[$slug] = $agent;
+        return $this->cache[$key] = $agent;
     }
 
     /**
@@ -118,21 +138,23 @@ final class AgentRegistry
      */
     public function syncAll(bool $force = false): void
     {
-        if ($this->synced && ! $force) {
+        $tenant = $this->tenantKey();
+
+        if (isset($this->synced[$tenant]) && ! $force) {
             return;
         }
 
         foreach ($this->definitions as $slug => $definition) {
-            $this->cache[$slug] = $this->syncDefinition($slug, $definition);
+            $this->cache[$this->cacheKey($slug)] = $this->syncDefinition($slug, $definition);
         }
 
-        $this->synced = true;
+        $this->synced[$tenant] = true;
     }
 
     public function flush(): void
     {
         $this->cache = [];
-        $this->synced = false;
+        $this->synced = [];
     }
 
     /**
@@ -227,6 +249,16 @@ final class AgentRegistry
         $agent->fill($updates)->save();
 
         return $agent;
+    }
+
+    private function tenantKey(): string
+    {
+        return $this->container->make(TenantManager::class)->currentId() ?? '';
+    }
+
+    private function cacheKey(string $slug): string
+    {
+        return $this->tenantKey()."\0".$slug;
     }
 
     /**

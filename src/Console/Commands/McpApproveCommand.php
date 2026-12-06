@@ -41,14 +41,28 @@ final class McpApproveCommand extends Command
         /** @var string $agentSlug */
         $agentSlug = $this->argument('agent');
 
-        /** @var McpTool|null $tool */
-        $tool = McpTool::query()->where('namespaced_name', $toolName)->first();
+        /** @var list<McpTool> $matches */
+        $matches = McpTool::query()->where('namespaced_name', $toolName)->limit(2)->get()->all();
 
-        if ($tool === null) {
+        if ($matches === []) {
             $this->components->error("No discovered MCP tool is named [{$toolName}]. Run pandora:mcp:discover first.");
 
             return self::FAILURE;
         }
+
+        if (count($matches) > 1) {
+            // Refused rather than approving whichever row came back first: an
+            // approval names one server's tool, and a guess could hand an
+            // agent a different server's tool under the same name.
+            $this->components->error(
+                "More than one discovered MCP tool is named [{$toolName}]. Give each server a unique "
+                    .'namespace and run pandora:mcp:discover again. Nothing was approved.',
+            );
+
+            return self::FAILURE;
+        }
+
+        $tool = $matches[0];
 
         /** @var Agent|null $agent */
         $agent = Agent::query()->where('slug', $agentSlug)->first();

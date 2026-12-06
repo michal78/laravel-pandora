@@ -2,10 +2,11 @@
 
 declare(strict_types=1);
 
-use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Pandora\Mcp\McpServer;
 use Pandora\Mcp\Transport\HttpTransport;
+use Pandora\Mcp\Transport\StdioTransport;
+use Pandora\Tests\Support\McpHttpFake;
 
 /**
  * JSON-RPC 2.0 says `params`, when present, is an object or an array, and MCP
@@ -30,56 +31,75 @@ beforeEach(function (): void {
 
     $this->server = $server;
 
-    Http::fake([
-        'mcp.example.test/*' => Http::response([
-            'jsonrpc' => '2.0',
-            'id' => '1',
-            'result' => ['tools' => [], 'content' => []],
-        ]),
-    ]);
+    Http::fake(['mcp.example.test/*' => McpHttpFake::answering(['tools' => [], 'content' => []])]);
 });
 
 it('sends tools/list params as a JSON object, not an empty array', function (): void {
     app(HttpTransport::class)->listTools($this->server);
 
-    Http::assertSent(function (Request $request): bool {
-        $body = $request->body();
+    $body = McpHttpFake::sentBody('tools/list');
 
-        // The raw bytes are the contract. `"params":[]` is the 400.
-        expect($body)->toContain('"params":{}')
-            ->and($body)->not->toContain('"params":[]');
-
-        $decoded = json_decode($body, false, 64, JSON_THROW_ON_ERROR);
-
-        expect($decoded->method)->toBe('tools/list')
-            ->and($decoded->params)->toBeInstanceOf(stdClass::class);
-
-        return true;
-    });
+    // The raw bytes are the contract. `"params":[]` is the 400.
+    expect($body)->toContain('"params":{}')
+        ->and($body)->not->toContain('"params":[]')
+        ->and(json_decode($body, false, 64, JSON_THROW_ON_ERROR)->params)->toBeInstanceOf(stdClass::class);
 });
 
 it('leaves non-empty params unchanged', function (): void {
     app(HttpTransport::class)->callTool($this->server, 'lookup_invoice', ['number' => 'INV-42']);
 
-    Http::assertSent(function (Request $request): bool {
-        $decoded = json_decode($request->body(), true, 64, JSON_THROW_ON_ERROR);
+    $decoded = json_decode(McpHttpFake::sentBody('tools/call'), true, 64, JSON_THROW_ON_ERROR);
 
-        expect($decoded['method'])->toBe('tools/call')
-            ->and($decoded['params'])->toBe([
-                'name' => 'lookup_invoice',
-                'arguments' => ['number' => 'INV-42'],
-            ]);
-
-        return true;
-    });
+    expect($decoded['params'])->toBe([
+        'name' => 'lookup_invoice',
+        'arguments' => ['number' => 'INV-42'],
+    ]);
 });
 
 it('still sends empty tool arguments as a JSON object', function (): void {
     app(HttpTransport::class)->callTool($this->server, 'lookup_invoice', []);
 
-    Http::assertSent(function (Request $request): bool {
-        expect($request->body())->toContain('"arguments":{}');
+    expect(McpHttpFake::sentBody('tools/call'))->toContain('"arguments":{}');
+});
 
-        return true;
-    });
+/**
+ * The same defect, on the other transport. v0.2.1 fixed `params` in
+ * HttpTransport only, so a stdio server still received `"params":[]`.
+ *
+ * Run against a real child process -- the strict stub server, on the PHP
+ * binary running this suite -- which writes the exact lines it was sent to a
+ * file, because the raw request is the contract and nothing decoded can tell
+ * `[]` from `{}`.
+ */
+it('sends stdio tools/list params as a JSON object, not an empty array', function (): void {
+    $captured = tempnam(sys_get_temp_dir(), 'pandora-stdio-');
+
+    /** @var McpServer $server */
+    $server = McpServer::query()->create([
+        'name' => 'Local',
+        'slug' => 'local',
+        'namespace' => 'local',
+        'transport' => 'stdio',
+        'command' => PHP_BINARY,
+        'command_arguments' => [dirname(__DIR__).'/Fixtures/Mcp/stdio-server.php', '--capture='.$captured],
+    ]);
+
+    try {
+        (new StdioTransport)->listTools($server);
+
+        $lines = array_values(array_filter(
+            explode("\n", (string) file_get_contents($captured)),
+            static fn (string $line): bool => str_contains($line, '"method":"tools\\/list"'),
+        ));
+
+        expect($lines)->toHaveCount(1);
+
+        $body = $lines[0];
+
+        expect($body)->toContain('"params":{}')
+            ->and($body)->not->toContain('"params":[]')
+            ->and(json_decode($body, false, 64, JSON_THROW_ON_ERROR)->params)->toBeInstanceOf(stdClass::class);
+    } finally {
+        @unlink($captured);
+    }
 });

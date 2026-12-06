@@ -200,6 +200,34 @@ it('rejects a malformed signature header', function (): void {
     expect(Run::query()->count())->toBe(0);
 });
 
+it('records a malformed or missing header as a rejected delivery', function (): void {
+    // Parsing used to happen outside the try that records rejections, so the
+    // commonest probe -- no header, or garbage -- left no row and no audit.
+    postWebhook(json_encode([]), 'not-a-signature')->assertStatus(401);
+    postWebhook(json_encode([]), null)->assertStatus(401);
+
+    expect(WebhookDelivery::query()->where('status', WebhookDelivery::REJECTED)->pluck('reason')->sort()->values()->all())
+        ->toBe(['malformed_signature', 'missing_signature'])
+        ->and(AuditLog::query()->where('action', 'webhook.rejected')->count())->toBe(2);
+});
+
+it('refuses an over-long signature before it reaches the nonce column', function (): void {
+    // The nonce column is varchar(191). On MySQL and PostgreSQL an over-long
+    // value is a data error, not a uniqueness one: a 500, not a 401. SQLite
+    // does not enforce the length, so the proof here is that the value is
+    // refused as malformed and never stored.
+    $body = json_encode([]);
+    $header = 't='.Carbon::now()->getTimestamp().',v1='.str_repeat('a', 300);
+
+    postWebhook($body, $header)->assertStatus(401);
+
+    /** @var WebhookDelivery $delivery */
+    $delivery = WebhookDelivery::query()->sole();
+
+    expect($delivery->reason)->toBe('malformed_signature')
+        ->and(strlen($delivery->signature))->toBeLessThanOrEqual(191);
+});
+
 it('rejects a stale timestamp', function (): void {
     config()->set('pandora.automation.webhooks.tolerance_seconds', 60);
 
@@ -273,6 +301,16 @@ it('answers 404 when webhooks are disabled for the deployment', function (): voi
     $body = json_encode([]);
 
     postWebhook($body, WebhookSignature::sign(WEBHOOK_SECRET, $body))->assertStatus(404);
+});
+
+it('accepts a delivery when the switches are spelled 1 in the env file', function (): void {
+    // `env()` leaves `1` as a string; `!== true` used to read it as off.
+    config()->set('pandora.automation.enabled', '1');
+    config()->set('pandora.automation.webhooks.enabled', '1');
+
+    $body = json_encode(['order' => 'ORD-9']);
+
+    postWebhook($body, WebhookSignature::sign(WEBHOOK_SECRET, $body))->assertStatus(202);
 });
 
 it('audits every rejection at warning severity', function (): void {
