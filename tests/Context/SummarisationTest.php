@@ -196,3 +196,26 @@ it('reads back the current summary', function (): void {
 
     expect($summariser->current($this->session)?->getKey())->toBe($stored->getKey());
 });
+
+it('counts the transcript with a query instead of loading it', function (): void {
+    // isDue() runs on every check. It used to hydrate every message in the
+    // session to count them, so its cost grew with the conversation.
+    $summariser = new Summariser(threshold: 5);
+
+    foreach (range(1, 6) as $n) {
+        say($this->session, "message {$n}");
+    }
+
+    $hydrated = 0;
+    Message::retrieved(function () use (&$hydrated): void {
+        $hydrated++;
+    });
+
+    $due = $summariser->isDue($this->session);
+    $summariser->store($this->session, 'Six messages were exchanged.');
+
+    expect($due)->toBeTrue()
+        ->and($hydrated)->toBe(0)
+        ->and($summariser->current($this->session)?->metadata['summarised_message_count'])->toBe(6)
+        ->and($summariser->isDue($this->session))->toBeFalse();
+});

@@ -67,7 +67,10 @@ final readonly class ObjectStorage implements WorkspaceStorage
     {
         $key = $this->locate($relative);
 
-        if (! $this->guard(fn (): bool => $this->disk->exists($key))) {
+        // `fileExists()`, not `exists()`: the latter is true for a prefix, so
+        // reading a "folder" passed this check and returned '' -- an empty
+        // file that does not exist, handed to a model as the contents of one.
+        if (! $this->guard(fn (): bool => $this->disk->fileExists($key))) {
             throw $this->denials->deny($relative, 'not_a_file');
         }
 
@@ -81,7 +84,7 @@ final readonly class ObjectStorage implements WorkspaceStorage
     {
         $key = $this->locate($relative);
 
-        if (! $this->guard(fn (): bool => $this->disk->exists($key))) {
+        if (! $this->guard(fn (): bool => $this->disk->fileExists($key))) {
             throw $this->denials->deny($relative, 'not_a_file');
         }
 
@@ -113,7 +116,7 @@ final readonly class ObjectStorage implements WorkspaceStorage
     {
         $key = $this->locate($relative);
 
-        if (! $this->guard(fn (): bool => $this->disk->exists($key))) {
+        if (! $this->guard(fn (): bool => $this->disk->fileExists($key))) {
             throw $this->denials->deny($relative, 'not_a_file');
         }
 
@@ -126,7 +129,7 @@ final readonly class ObjectStorage implements WorkspaceStorage
     {
         $key = $this->locate($relative);
 
-        if (! $this->guard(fn (): bool => $this->disk->exists($key))) {
+        if (! $this->guard(fn (): bool => $this->disk->fileExists($key))) {
             return 0;
         }
 

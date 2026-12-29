@@ -9,6 +9,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Pandora\Automation\Webhooks\WebhookReceiver;
 use Pandora\Exceptions\WebhookRejected;
+use Pandora\Support\ConfigFlag;
 
 /**
  * The public edge of an automation.
@@ -31,8 +32,8 @@ final class WebhookController
         WebhookReceiver $receiver,
         Config $config,
     ): JsonResponse {
-        if ($config->get('pandora.automation.enabled', true) !== true
-            || $config->get('pandora.automation.webhooks.enabled', true) !== true) {
+        if (! ConfigFlag::enabled($config, 'pandora.automation.enabled', true)
+            || ! ConfigFlag::enabled($config, 'pandora.automation.webhooks.enabled', true)) {
             return new JsonResponse(['message' => 'Not found.'], 404);
         }
 

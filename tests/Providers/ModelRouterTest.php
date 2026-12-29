@@ -261,3 +261,61 @@ it('explains itself when nothing is available', function (): void {
     expect(fn () => router()->resolve(new RoutingRequest($agent)))
         ->toThrow(NoModelAvailable::class, 'fake/primary: provider is degraded');
 });
+
+it('accepts provider:model in the fallback chain, as AgentBlueprint documents', function (): void {
+    // The quick-start wrote `fallback(['openai:gpt-4o'])` while the router
+    // split only on `/`, so the colon form was read as a model literally named
+    // `backup:third` on the agent's own provider.
+    $agent = $this->makeAgent([
+        'default_provider' => 'fake',
+        'default_model' => 'primary',
+        'fallback_models' => ['backup:third'],
+    ]);
+
+    $decision = router()->resolve((new RoutingRequest($agent))->excluding(['fake/primary']));
+
+    expect($decision->providerKey)->toBe('backup')
+        ->and($decision->modelKey)->toBe('third')
+        ->and($decision->reference())->toBe('backup/third');
+});
+
+it('treats provider/model and provider:model as the same candidate', function (): void {
+    $agent = $this->makeAgent([
+        'default_provider' => 'fake',
+        'default_model' => 'primary',
+        'fallback_models' => ['backup/third', 'backup:third'],
+    ]);
+
+    $request = new RoutingRequest($agent);
+
+    // Once excluded under either spelling, there is nothing left to fall to.
+    expect(fn () => router()->resolve($request->excluding(['fake/primary', 'backup/third'])))
+        ->toThrow(NoModelAvailable::class);
+});
+
+it('keeps a colon inside a model name on the agent\'s own provider', function (): void {
+    // `llama3:8b` is an Ollama tag, not a provider called `llama3`.
+    $agent = $this->makeAgent([
+        'default_provider' => 'backup',
+        'default_model' => 'primary',
+        'fallback_models' => ['llama3:8b'],
+    ]);
+
+    $decision = router()->resolve((new RoutingRequest($agent))->excluding(['backup/primary']));
+
+    expect($decision->providerKey)->toBe('backup')
+        ->and($decision->modelKey)->toBe('llama3:8b');
+});
+
+it('splits provider:model:tag at the first colon', function (): void {
+    $agent = $this->makeAgent([
+        'default_provider' => 'fake',
+        'default_model' => 'primary',
+        'fallback_models' => ['backup:llama3:8b'],
+    ]);
+
+    $decision = router()->resolve((new RoutingRequest($agent))->excluding(['fake/primary']));
+
+    expect($decision->providerKey)->toBe('backup')
+        ->and($decision->modelKey)->toBe('llama3:8b');
+});

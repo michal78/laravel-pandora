@@ -46,7 +46,15 @@ final readonly class WebhookSignature
             }
         }
 
-        if (! isset($parts['t'], $parts['v1']) || ! ctype_digit($parts['t'])) {
+        if (! isset($parts['t'], $parts['v1']) || ! ctype_digit($parts['t']) || strlen($parts['t']) > 12) {
+            throw WebhookRejected::malformedSignature();
+        }
+
+        // Exactly what sign() produces: a hex SHA-256 digest. Anything else
+        // cannot verify, and an over-long value would reach the 191-character
+        // nonce column -- on MySQL and PostgreSQL that is a data-too-long
+        // error rather than a uniqueness one, i.e. a 500 instead of a 401.
+        if (strlen($parts['v1']) !== 64 || ! ctype_xdigit($parts['v1'])) {
             throw WebhookRejected::malformedSignature();
         }
 

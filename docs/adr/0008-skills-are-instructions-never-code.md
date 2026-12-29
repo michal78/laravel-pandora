@@ -34,3 +34,15 @@ marketplace installation in v1.
   design. `Skills/UntrustedSkillTest` asserts the current state, so wiring skills into the context
   pipeline turns it red and the untrusted-content handling this consequence describes has to be
   built at the same time rather than assumed to already exist.
+
+**Amended 2026-12-05, v1 readiness: there is no import.** The Decision's "a skill is Markdown
+instructions plus a YAML manifest" and "import validates the manifest and surfaces warnings"
+describe a pipeline that does not exist. Nothing in `src/` parses YAML or a skill manifest, there is
+no import command or page, and `pandora_skills.validation_status` is never written (it keeps its
+`valid` default) — so no warnings are surfaced either. The only code that creates a skill row is
+`Pandora\Mcp\SkillDiscovery::ingest()`, which stores a remote server's descriptor as plain text,
+disabled, and which nothing in the package calls; a host can also create `Skill` rows and attach
+them with `Agent::attachSkill()`. The prohibitions in the Decision hold, because there is nothing
+that could violate them: no skill content is executed, installed or granted anything — and, per the
+amendment above, none reaches a prompt. An importer, when it is built, has to implement the
+validation this ADR describes rather than inherit a claim that it exists.

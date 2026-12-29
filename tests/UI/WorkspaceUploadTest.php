@@ -164,10 +164,15 @@ it('uploads nothing when no workspace is selected', function (): void {
  * Who may, and whether the surface is there to reach at all.
  */
 it('refuses an upload from a user without the ability', function (): void {
+    // From a page opened while the ability was held; without it the page
+    // itself refuses to mount.
+    $component = Livewire::test(WorkspacesIndex::class)
+        ->call('select', 'scratch')
+        ->set('file', UploadedFile::fake()->createWithContent('notes.txt', 'forged'));
+
     Gate::define('pandora.workspaces.access', static fn (): bool => false);
 
-    ($this->upload)(UploadedFile::fake()->createWithContent('notes.txt', 'forged'))
-        ->assertForbidden();
+    $component->call('uploadFile')->assertForbidden();
 
     expect(file_exists($this->root.'/notes.txt'))->toBeFalse();
 });

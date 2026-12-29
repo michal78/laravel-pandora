@@ -128,3 +128,38 @@ it('lists only the current tenant\'s automations', function (): void {
             ->assertSuccessful();
     });
 });
+
+it('runs a webhook delivery inside its automation\'s tenant when nobody is resolved', function (): void {
+    // The webhook route is unauthenticated, so in a non-strict deployment the
+    // request usually resolves no tenant at all. The run must still belong to
+    // the tenant that owns the automation, not to nobody.
+    config()->set('pandora.tenancy.strict', false);
+
+    inTenant('acme', fn (): Automation => AutomationFactory::make([
+        'slug' => 'acme-inbound',
+        'trigger_type' => AutomationTrigger::Webhook->value,
+        'cron_expression' => null,
+        'webhook_secret' => 'acme-secret',
+    ]));
+
+    $body = json_encode(['order' => 'ORD-9']);
+
+    test()->call(
+        'POST',
+        '/pandora/webhooks/acme-inbound',
+        server: ['HTTP_X_PANDORA_SIGNATURE' => WebhookSignature::sign('acme-secret', $body)],
+        content: $body,
+    )->assertStatus(202);
+
+    /** @var Run $run */
+    $run = Run::acrossAllTenants()->firstOrFail();
+
+    expect($run->tenant_id)->toBe('acme')
+        ->and(AutomationRun::acrossAllTenants()->firstOrFail()->tenant_id)->toBe('acme');
+
+    // And it is visible to its own tenant's scoped reads, which a run with a
+    // null tenant was not.
+    inTenant('acme', function () use ($run): void {
+        expect(Run::query()->find($run->getKey()))->not->toBeNull();
+    });
+});

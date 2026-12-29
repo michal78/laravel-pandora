@@ -645,7 +645,7 @@ final class ContinueAgentRun implements ShouldQueue
 
         $pending = '';
 
-        return $provider->stream($request, function (StreamDelta $delta) use (
+        $response = $provider->stream($request, function (StreamDelta $delta) use (
             $assistantMessage, $messages, $broadcaster, $run, &$pending
         ): void {
             if ($delta->type !== StreamDeltaType::Text || $delta->text === '') {
@@ -661,6 +661,16 @@ final class ContinueAgentRun implements ShouldQueue
                 $pending = '';
             }
         });
+
+        // The last chunk under the flush thresholds: persisted, then handed to
+        // the broadcaster, which releases it -- redacted, together with any
+        // tail it was holding -- when the message is completed.
+        if ($pending !== '') {
+            $messages->flush($assistantMessage);
+            $broadcaster->delta($run, $assistantMessage, $pending);
+        }
+
+        return $response;
     }
 
     private function assertWithinBudget(Run $run, Agent $agent): void

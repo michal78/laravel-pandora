@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pandora\Mcp\Server;
 
 use Pandora\Audit\AuditLogger;
+use Pandora\Support\ConfigFlag;
 use Pandora\Tools\Tool;
 use Pandora\Tools\ToolRegistry;
 
@@ -33,7 +34,7 @@ final readonly class Exposure
 
     public function enabled(): bool
     {
-        return (bool) config('pandora.mcp.server.enabled', false);
+        return ConfigFlag::cast(config('pandora.mcp.server.enabled'), false);
     }
 
     /**

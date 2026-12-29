@@ -11,6 +11,7 @@ use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Str;
 use Pandora\Agents\Agent;
 use Pandora\Agents\AgentRunner;
 use Pandora\Exceptions\AgentNotFound;
@@ -58,9 +59,23 @@ final class EventTriggerRegistry
      */
     private array $attached = [];
 
+    /**
+     * One identifier per event OBJECT, for the database automations'
+     * idempotency keys.
+     *
+     * Weak, so a long-lived worker does not keep every event it ever saw
+     * alive. The same object handled twice gets the same id; two distinct
+     * events get two, however close together they fire.
+     *
+     * @var \WeakMap<object, string>
+     */
+    private \WeakMap $eventIds;
+
     public function __construct(
         private readonly Container $container,
-    ) {}
+    ) {
+        $this->eventIds = new \WeakMap;
+    }
 
     /** `Pandora::on(SomeEvent::class)` */
     public function on(string $eventClass): PendingEventTrigger
@@ -134,7 +149,7 @@ final class EventTriggerRegistry
             }
         }
 
-        $this->runDatabaseAutomations($eventClass);
+        $this->runDatabaseAutomations($eventClass, $event);
     }
 
     /** Called when an automation is saved or deleted, so the list is re-read. */
@@ -189,6 +204,12 @@ final class EventTriggerRegistry
             ->agent($agent)
             ->asSystem('event:'.class_basename($event))
             ->triggeredBy(TriggerType::Event)
+            // Clamped, always, and on the row from the INSERT. A binding may
+            // ask for less than the agent has and never for more, or
+            // `Pandora::on()` would be a way around the agent's own
+            // configuration. Stamping it after dispatch() let a run on the
+            // sync queue driver execute unclamped, as if interactive.
+            ->autonomous($this->clamp($binding, $agent))
             ->withContext([
                 'event' => ['class' => $binding->eventClass],
                 'payload' => $binding->payload($event),
@@ -198,14 +219,7 @@ final class EventTriggerRegistry
             $pending->onQueue($binding->queue);
         }
 
-        $run = $pending->dispatch($binding->instruction($event));
-
-        // Clamped, always. A binding may ask for less than the agent has and
-        // never for more, or `Pandora::on()` would be a way around the agent's
-        // own configuration.
-        $run->forceFill([
-            'autonomy_level' => $this->clamp($binding, $agent)->value,
-        ])->save();
+        $pending->dispatch($binding->instruction($event));
     }
 
     private function clamp(EventBinding $binding, Agent $agent): AutonomyLevel
@@ -220,7 +234,7 @@ final class EventTriggerRegistry
      * condition, concurrency, autonomy budget, history. A code binding does
      * not, because it has no row to record against.
      */
-    private function runDatabaseAutomations(string $eventClass): void
+    private function runDatabaseAutomations(string $eventClass, object $event): void
     {
         /** @var Builder<Automation> $query */
         $query = Automation::acrossAllTenants();
@@ -230,13 +244,17 @@ final class EventTriggerRegistry
             ->where('event_class', $eventClass)
             ->get();
 
+        $eventId = $this->eventIds[$event] ??= (string) Str::ulid();
+
         foreach ($automations as $automation) {
             RunAutomation::dispatch(
                 automationId: (string) $automation->getKey(),
                 tenantId: $automation->tenant_id,
-                // Second resolution, so the same event delivered twice in the
-                // same instant by two listeners claims one occurrence.
-                occurrence: Carbon::now()->startOfSecond()->toIso8601String(),
+                occurrence: Carbon::now()->toIso8601String(),
+                // Keyed on the event, not the clock. A per-second key merged
+                // two distinct events in one second into one run; this one
+                // still makes the SAME event object, handled twice, claim once.
+                idempotencyKey: substr(hash('sha256', $automation->getKey().'@event:'.$eventId), 0, 64),
                 payload: ['event' => ['class' => $eventClass]],
             );
         }

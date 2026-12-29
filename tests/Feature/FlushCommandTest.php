@@ -15,6 +15,7 @@ use Pandora\Providers\Catalog\CatalogModel;
 use Pandora\Providers\Catalog\ModelCatalog;
 use Pandora\Providers\Credentials\CredentialManager;
 use Pandora\Providers\Credentials\ProviderCredential;
+use Pandora\Providers\Health\ProviderHealthRecord;
 use Pandora\Runs\Run;
 use Pandora\Runs\RunStep;
 use Pandora\Tests\Support\MakesRuns;
@@ -151,4 +152,37 @@ it('leaves a run created afterwards alone', function (): void {
 
     expect(Run::query()->count())->toBe(1)
         ->and($run->created_at)->toBeGreaterThanOrEqual(Carbon::now()->subMinute());
+});
+
+it('keeps deployment-wide tables when flushing one tenant', function (): void {
+    // The model catalog and provider health carry no tenant_id. A tenant flush
+    // used to delete them unfiltered -- for every tenant at once.
+    app(ModelCatalog::class)->seedFromConfig([['provider' => 'openai', 'key' => 'gpt-4o-mini']]);
+    ProviderHealthRecord::query()->create(['provider_key' => 'openai', 'status' => 'healthy']);
+
+    $this->artisan('pandora:flush', ['--force' => true, '--all' => true, '--tenant' => 'acme'])
+        ->expectsOutputToContain('not tenant-scoped')
+        ->assertSuccessful();
+
+    expect(CatalogModel::query()->count())->toBe(1)
+        ->and(ProviderHealthRecord::query()->count())->toBe(1);
+});
+
+it('still deletes deployment-wide tables with --all and no tenant', function (): void {
+    app(ModelCatalog::class)->seedFromConfig([['provider' => 'openai', 'key' => 'gpt-4o-mini']]);
+    ProviderHealthRecord::query()->create(['provider_key' => 'openai', 'status' => 'healthy']);
+
+    $this->artisan('pandora:flush', ['--force' => true, '--all' => true])->assertSuccessful();
+
+    expect(CatalogModel::query()->count())->toBe(0)
+        ->and(ProviderHealthRecord::query()->count())->toBe(0);
+});
+
+it('says what --all does not delete instead of promising all data', function (): void {
+    // It used to warn "This deletes ALL Pandora data" while leaving memory,
+    // skills, workspaces, MCP and channel rows in place.
+    $this->artisan('pandora:flush', ['--force' => true, '--all' => true])
+        ->doesntExpectOutputToContain('ALL Pandora data')
+        ->expectsOutputToContain('It does NOT delete memory, embeddings, skills, workspaces, MCP servers')
+        ->assertSuccessful();
 });

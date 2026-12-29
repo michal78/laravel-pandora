@@ -9,6 +9,7 @@ use Illuminate\Contracts\Container\Container;
 use Illuminate\Notifications\AnonymousNotifiable;
 use Illuminate\Notifications\Notification;
 use Pandora\Audit\AuditLogger;
+use Pandora\Automation\Enums\DisabledBy;
 use Pandora\Automation\Enums\OccurrenceStatus;
 use Pandora\Automation\Notifications\AutomationDisabled;
 use Pandora\Exceptions\AutomationRefused;
@@ -65,7 +66,7 @@ final class AutonomyBudget
 
         $refusal = AutomationRefused::autonomyBudgetExhausted($automation->slug, $limit, $window);
 
-        $this->disable($automation, $refusal->getMessage());
+        $this->disable($automation, $refusal->getMessage(), DisabledBy::AutonomyBudget);
 
         throw $refusal;
     }
@@ -75,9 +76,10 @@ final class AutonomyBudget
      *
      * Also used by the retry policy, which reaches the same conclusion by a
      * different route: something has been failing long enough that continuing
-     * to try is no longer diagnosis, it is noise.
+     * to try is no longer diagnosis, it is noise. The caller names which
+     * policy fired, because the audit entry has to say which one it was.
      */
-    public function disable(Automation $automation, string $reason): void
+    public function disable(Automation $automation, string $reason, DisabledBy $by): void
     {
         $automation->forceFill([
             'enabled' => false,
@@ -87,12 +89,13 @@ final class AutonomyBudget
         ])->save();
 
         $this->audit->record(
-            action: 'automation.budget_exhausted',
+            action: $by->auditAction(),
             targetType: 'automation',
             targetId: $automation->id,
             severity: 'warning',
             metadata: [
                 'slug' => $automation->slug,
+                'disabled_by' => $by->value,
                 'name' => $automation->name,
                 'reason' => $reason,
             ],

@@ -54,7 +54,7 @@
                                     <span class="pd-muted">disabled</span>
                                 @endunless
                             </td>
-                            <td>{{ $item->tools()->count() }}</td>
+                            <td>{{ $item->tools_count }}</td>
                             <td class="pd-actions">
                                 <button type="button" class="pd-btn"
                                         wire:click="select('{{ $item->slug }}')">Inspect</button>
@@ -180,7 +180,7 @@
                                             </select>
                                             @if ($chosen !== '')
                                                 <button type="button" class="pd-btn pd-btn-sm pd-btn-success"
-                                                        wire:click="approve('{{ $tool->getKey() }}')"
+                                                        wire:click="approve('{{ $tool->getKey() }}', '{{ \Pandora\Mcp\SchemaHash::ofTool($tool) }}')"
                                                 >Approve</button>
                                             @endif
                                         </div>

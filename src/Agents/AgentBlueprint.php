@@ -67,7 +67,13 @@ final class AgentBlueprint
     }
 
     /**
-     * Ordered failover chain, each entry as 'provider:model'.
+     * Ordered failover chain, tried in the order written.
+     *
+     * Each entry is `provider/model` or `provider:model` (the two are
+     * equivalent), or a bare `model` that stays on the agent's own provider.
+     * The colon form names a provider only when the part before the first
+     * colon is a configured provider key, so a bare Ollama tag such as
+     * `llama3:8b` still means that model on the agent's provider.
      *
      * @param list<string> $models
      */

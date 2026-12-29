@@ -12,6 +12,7 @@ use Illuminate\Queue\SerializesModels;
 use Pandora\Exceptions\PandoraException;
 use Pandora\Providers\Health\ProviderHealthMonitor;
 use Pandora\Providers\ProviderManager;
+use Pandora\Support\ConfigFlag;
 
 /**
  * Ask every configured provider whether it is there.
@@ -48,7 +49,7 @@ final class ProbeProviderHealth implements ShouldQueue
 
     public function handle(ProviderManager $providers, ProviderHealthMonitor $monitor): void
     {
-        if (config('pandora.providers.health.enabled', true) !== true) {
+        if (! ConfigFlag::cast(config('pandora.providers.health.enabled', true), true)) {
             return;
         }
 

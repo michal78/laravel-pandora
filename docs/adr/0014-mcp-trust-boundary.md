@@ -140,3 +140,44 @@ pressure with no diff in front of them.
 
 **Trusting the server's own namespace field.** Rejected: it is attacker-controlled input that is
 being used as an identity. The namespace comes from the server's local record, not from the server.
+
+## Amendment — 2026-12-05 (v1 readiness): what shipped
+
+Every decision above stands. Three passages describe an earlier draft or an earlier implementation
+and are corrected here, and one records how the client speaks the protocol.
+
+- **Decision 6, the separator.** Remote names are `namespace-tool`, not `server.tool`. A dot is
+  illegal in OpenAI's and Anthropic's function-name grammar (`^[a-zA-Z0-9_-]+$`), so a dotted name
+  failed at the provider the moment it was advertised. The separator is
+  `pandora.mcp.client.namespace_separator`, `-` by default, read through
+  `Namespacing::separator()`; `ToolRegistry` refuses a core tool whose name contains it, and
+  `ToolGatekeeper` splits resolution by origin on it before any lookup. The property — a remote
+  tool can never resolve where a core tool is expected — is unchanged. Two global servers may no
+  longer share a namespace or slug (`McpDenied`, `duplicate_identity`), because
+  `unique(tenant_id, namespace)` does not constrain NULL tenant ids; where legacy duplicates exist,
+  resolution refuses an ambiguous name rather than picking a row.
+- **Decision 9, "the ability check".** Until this date the server asked only the tool's own
+  `authorize()`, skipping the tenant restriction, the deployment's `ToolPolicy` and the
+  risk-approval floor, so an exposed `high` or `critical` tool ran without approval for any actor
+  its `authorize()` accepted. Every `tools/call` is now decided by `ToolGatekeeper` — the same
+  sequence a run's tool calls go through (ADR-0007's amendment) — with an unsaved agent whose
+  allowlist is `pandora.mcp.server.exposed_tools` and the tenant the host resolved. Because nobody
+  can approve anything on this surface, a decision that would pause for approval or confirmation
+  is refused with JSON-RPC error `-32001`; a host that wants such a tool callable over MCP says so
+  in its `ToolPolicy`. The server also answers `initialize`, `ping` and notifications as the
+  protocol requires.
+- **Consequences, "an oversized response is truncated and refused".** It is refused, not
+  truncated: nothing partial is ever handed to the model. Since this date the cap
+  (`pandora.mcp.client.max_response_bytes`) is enforced while reading — a declared
+  `Content-Length` over the cap is refused unread, otherwise the body is streamed in 8 KB chunks
+  and dropped as soon as it passes the cap — rather than after the whole body was in memory.
+- **The client lifecycle.** Until v1.0 neither transport sent `initialize`. Each call is now one
+  whole session (`initialize`, `notifications/initialized`, the request, and over HTTP a `DELETE`
+  when the server issued an `Mcp-Session-Id`), opened and closed inside the call. No session id is
+  cached between calls, so none can be found by another tenant, run or worker, and a server's
+  expired session costs nothing. The price is two extra round trips per call, accepted for the
+  same reason stdio spawns a process per call. The client offers no capabilities, consistent with
+  decision 10 (tools only). The older HTTP+SSE transport (2024-11-05) is not spoken: its `POST`
+  endpoint is announced by the server at run time, and the client's destination is the
+  operator's alone (T6b in `docs/architecture/security-model.md`). `sse` rows mean Streamable
+  HTTP endpoints that answer with event streams.

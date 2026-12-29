@@ -279,13 +279,15 @@ it('records that a deletion did not remove the files', function (): void {
  * Who may, and — separately — whether the surface is there to reach at all.
  */
 it('refuses creation from a user without the ability', function (): void {
+    // From a page opened while the ability was held; without it the page
+    // itself refuses to mount.
+    $component = Livewire::test(WorkspacesIndex::class)
+        ->set('rootKey', 'scratch')
+        ->set('formName', 'Forged');
+
     Gate::define('pandora.workspaces.access', static fn (): bool => false);
 
-    Livewire::test(WorkspacesIndex::class)
-        ->set('rootKey', 'scratch')
-        ->set('formName', 'Forged')
-        ->call('create')
-        ->assertForbidden();
+    $component->call('create')->assertForbidden();
 
     expect(Workspace::query()->count())->toBe(0);
 });

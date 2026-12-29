@@ -235,6 +235,27 @@ is under test. A host on Redis or Memcached has a real cross-process cache lock 
 lease; that arrangement is not asserted anywhere, and proving it would mean adding a Redis leg to the
 matrix for one control that is documented as the non-authoritative half.
 
+### The browser — no JavaScript runner, no websocket
+
+**What stands in.** Nothing, which is the point. The suite renders Blade and drives Livewire
+components on the server; it never executes the inline scripts in `layouts/app.blade.php` and
+`livewire/chat.blade.php`, and it never opens a websocket. Broadcasts are asserted as dispatched
+events (`Event::fake()`), not as frames a subscriber received.
+
+**What it structurally cannot catch.** Any defect in the client half of live updates: a delta
+appended to the wrong bubble, text inserted as HTML rather than text, the morph hook losing streamed
+text on re-render, the fallback timer polling while Echo is connected or not polling while it is
+disconnected, a subscription that does not move when the chat switches conversation, and whether
+Reverb's `/broadcasting/auth` accepts the channel names Pandora builds.
+
+**Where it is caught instead.** The server half is asserted: `UI/LiveUpdatesTest` (listener names
+follow the configured prefix, no delta listener exists, the right poll attribute renders per mode,
+the layout includes the host entry only when configured) and `Security/StreamedSecretRedactionTest`
+(no secret survives a chunk boundary in any payload or their concatenation). The client half was
+smoke-tested once in jsdom against a fake Echo when it was written, which is not a test the suite
+keeps. **Accepted gap**, closed by hand: the realtime section of `phase-9-walkthrough.md`, driven
+against a real Reverb server.
+
 ### Fixture packages — `tests/Extensions/`
 
 **Stands for:** Composer-installed extension packages, via a temporary `installed.json`.
@@ -259,7 +280,7 @@ and it still cost a phase. The question is **what class of defect can no longer 
 where that class gets caught instead. If the answer is "nowhere", that is a decision, and it belongs
 in this file where somebody can disagree with it.
 
-Five of the eight entries above were closed only after a defect or a walkthrough pointed at them, and
+Five of the nine entries above were closed only after a defect or a walkthrough pointed at them, and
 `FakeMcpServer` has now cost two: one argument-stripping bug and one SSRF. That is the pattern the
 inventory exists to break. The second `FakeMcpServer` entry is the more useful of the two, because it
 names a blind spot of a *different kind* — not "the fake models the far end imperfectly" but "the

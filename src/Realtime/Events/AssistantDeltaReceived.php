@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Pandora\Realtime\Events;
 
+use Pandora\Support\Redactor;
+
 /**
  * A coalesced chunk of streamed assistant output.
  *
@@ -43,7 +45,10 @@ final class AssistantDeltaReceived extends PandoraBroadcastEvent
             'conversation_id' => $this->conversationId,
             'message_id' => $this->messageId,
             'run_id' => $this->runId,
-            'delta' => $this->delta,
+            // Text-redacted here as well as by RunBroadcaster, so an event
+            // dispatched some other way still gets the per-chunk pass. Only
+            // RunBroadcaster can redact ACROSS chunks; see its delta().
+            'delta' => app(Redactor::class)->redactText($this->delta),
             'sequence' => $this->sequence,
         ];
     }

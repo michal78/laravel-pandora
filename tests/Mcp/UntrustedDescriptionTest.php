@@ -146,13 +146,21 @@ it('escapes a description where the control center renders it', function (): voi
 
     // Blade escapes by default; what this asserts is that nobody reached for
     // the unescaped form on the one page that renders third-party text.
-    $view = (string) file_get_contents(__DIR__.'/../../resources/views/livewire/mcp-index.blade.php');
+    //
+    // The page must exist. This used to skip when it did not, which meant
+    // renaming or moving the view would retire a security test silently
+    // instead of failing it.
+    $path = __DIR__.'/../../resources/views/livewire/mcp-index.blade.php';
 
-    expect($view)->not->toContain('{!!');
-})->skip(
-    ! file_exists(__DIR__.'/../../resources/views/livewire/mcp-index.blade.php'),
-    'The MCP page is not built yet.',
-);
+    expect(file_exists($path))->toBeTrue('The MCP page that renders remote descriptions has moved; point this test at it.');
+
+    $view = (string) file_get_contents($path);
+
+    // It must still be the page that renders remote text, or the assertion
+    // below proves nothing about it.
+    expect($view)->toContain('{{ $tool->previous_description }}')
+        ->and($view)->not->toContain('{!!');
+});
 
 it('keeps the hostile text out of the tool NAME entirely', function (): void {
     // The name is ours: namespace from our row, remote name matched against a

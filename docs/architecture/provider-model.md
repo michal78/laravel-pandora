@@ -183,7 +183,7 @@ fallback chain can never escape them.
 
 ## 10. Health
 
-`ProbeProviderHealth` runs on `pandora-maintenance`, recording reachability, latency percentiles,
-error rate and rate-limit headroom. Consumed by the router (skip degraded providers), the Health page
-and `pandora:doctor`. A provider is marked degraded on consecutive failures and recovers on a
-successful probe.
+`ProbeProviderHealth` runs on the `maintenance` queue key, recording reachability and latency.
+Consumed by the router (skip degraded providers) and shown on the Providers page. A provider is marked degraded after `pandora.providers.health.failure_threshold`
+consecutive failures and recovers on a successful probe. There is no Health page and no doctor
+command.

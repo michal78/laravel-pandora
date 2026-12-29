@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\QueryException;
 use Pandora\Channels\ChannelDelivery;
 use Pandora\Channels\ChannelInbox;
 use Pandora\Channels\Data\InboundOutcome;
@@ -96,3 +97,19 @@ it('refuses a duplicate even when the first was a refusal', function (): void {
     expect($second->outcome)->toBe(InboundOutcome::Duplicate)
         ->and(ChannelDelivery::query()->where('direction', 'inbound')->count())->toBe(1);
 });
+
+it('does not report a message as a duplicate when the insert fails for another reason', function (): void {
+    // A lock-wait timeout is not "somebody already handled this". Answering
+    // duplicate to one tells the platform the message was processed while it
+    // was in fact dropped, and the platform stops retrying.
+    ChannelDelivery::creating(function (): void {
+        throw new QueryException(
+            'testing',
+            'insert into pandora_channel_deliveries ...',
+            [],
+            new PDOException('SQLSTATE[HY000]: General error: 1205 Lock wait timeout exceeded'),
+        );
+    });
+
+    $this->inbox->receive($this->fakeChannel()->message('U-1', 'hello', externalMessageId: 'evt-9'));
+})->throws(QueryException::class);

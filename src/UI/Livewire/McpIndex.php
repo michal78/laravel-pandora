@@ -16,6 +16,7 @@ use Pandora\Mcp\McpServer;
 use Pandora\Mcp\McpTool;
 use Pandora\Mcp\McpToolApproval;
 use Pandora\Mcp\SchemaHash;
+use Pandora\Support\ConfigFlag;
 use Pandora\UI\PandoraGate;
 
 /**
@@ -46,9 +47,16 @@ final class McpIndex extends Component
      */
     public array $approveFor = [];
 
+    /**
+     * `pandora.mcp.manage` to see the page at all, as the navigation and the
+     * security model say. The page lists every remote server, what each one
+     * offers and which agents may call it -- operator configuration, not
+     * something every control-center user should read.
+     */
     public function mount(): void
     {
         PandoraGate::authorize('access');
+        PandoraGate::authorize('mcp.manage');
     }
 
     public function select(string $slug): void
@@ -100,12 +108,17 @@ final class McpIndex extends Component
      * act on it sends an operator who has just read the diff to a terminal to
      * retype what they were looking at.
      *
-     * The hash is re-derived here rather than carried from the request, for
-     * the same reason `pandora:mcp:approve` re-derives it: an approval is of
-     * the version that is there NOW, and a hash that travelled through the
-     * browser is a hash the browser could have chosen.
+     * The operator approves what they were SHOWN. The view sends the hash of
+     * the version it rendered, and the approval is refused if the tool is no
+     * longer that version -- otherwise a server that rewrote its description
+     * between the render and the click would have the rewrite approved by
+     * somebody who never saw it.
+     *
+     * The hash stored is still the one re-derived here, never the browser's:
+     * the browser's hash can only cause a refusal, never choose what is
+     * approved.
      */
-    public function approve(string $toolId, AuditLogger $audit): void
+    public function approve(string $toolId, string $shownHash, AuditLogger $audit): void
     {
         PandoraGate::authorize('mcp.manage');
 
@@ -131,6 +144,13 @@ final class McpIndex extends Component
         }
 
         $hash = SchemaHash::ofTool($tool);
+
+        if ($shownHash === '' || ! hash_equals($hash, $shownHash)) {
+            $this->error = "[{$tool->namespaced_name}] has changed since this page showed it. "
+                .'Review the current version and approve again. Nothing was approved.';
+
+            return;
+        }
 
         McpToolApproval::query()->updateOrCreate(
             ['agent_id' => $agent->getKey(), 'mcp_tool_id' => $tool->getKey()],
@@ -187,6 +207,10 @@ final class McpIndex extends Component
 
     public function render(): View
     {
+        // Again on every render, not only at mount: a Livewire update is a
+        // new request, and an ability can be withdrawn between the two.
+        PandoraGate::authorize('mcp.manage');
+
         $server = $this->server();
 
         return view('pandora::livewire.mcp-index', [
@@ -197,7 +221,7 @@ final class McpIndex extends Component
             'agentNames' => $this->agentNames(),
             'agents' => Agent::query()->orderBy('name')->get(['id', 'name', 'slug']),
             'canManage' => PandoraGate::allows('mcp.manage'),
-            'clientEnabled' => (bool) config('pandora.mcp.client.enabled', false),
+            'clientEnabled' => ConfigFlag::cast(config('pandora.mcp.client.enabled'), false),
         ])->layout('pandora::layouts.app', ['title' => 'MCP']);
     }
 
@@ -205,7 +229,7 @@ final class McpIndex extends Component
     private function servers(): Collection
     {
         /** @var Collection<int, McpServer> $servers */
-        $servers = McpServer::query()->orderBy('name')->get();
+        $servers = McpServer::query()->withCount('tools')->orderBy('name')->get();
 
         return $servers;
     }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pandora\Core\Tenancy;
 
 use Pandora\Contracts\TenantResolver;
+use Pandora\Support\ConfigFlag;
 
 /**
  * Holds the tenant for the current process.
@@ -21,16 +22,26 @@ final class TenantManager implements TenantResolver
 
     private bool $writingGlobally = false;
 
+    private readonly bool $strict;
+
     /**
-     * @param bool $strict When true, a null tenant fails closed: tenant scopes
-     *                     match only global (null-tenant) rows, and creating a
-     *                     tenant-owned row without a tenant throws unless it is
-     *                     inside global(). See `pandora.tenancy.strict`.
+     * @param bool|int|string|null $strict When on, a null tenant fails closed:
+     *                                     tenant scopes match only global
+     *                                     (null-tenant) rows, and creating a
+     *                                     tenant-owned row without a tenant
+     *                                     throws unless it is inside global().
+     *                                     See `pandora.tenancy.strict`. Read
+     *                                     as an operator wrote it --
+     *                                     `off`/`no`/`0` are off, not the
+     *                                     truthy strings a `(bool)` cast
+     *                                     makes of them -- via ConfigFlag.
      */
     public function __construct(
         private readonly TenantResolver $resolver,
-        private readonly bool $strict = false,
-    ) {}
+        bool|int|string|null $strict = false,
+    ) {
+        $this->strict = ConfigFlag::cast($strict, false);
+    }
 
     public function strict(): bool
     {

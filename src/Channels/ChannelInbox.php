@@ -26,6 +26,7 @@ use Pandora\Pandora;
 use Pandora\Runs\Enums\RunState;
 use Pandora\Runs\Enums\TriggerType;
 use Pandora\Runs\Run;
+use Pandora\Support\Concerns\DetectsUniqueViolations;
 
 /**
  * Where a message from a stranger meets the rest of Pandora, or does not.
@@ -45,6 +46,8 @@ use Pandora\Runs\Run;
  */
 final class ChannelInbox
 {
+    use DetectsUniqueViolations;
+
     public function __construct(
         private readonly ConnectionInterface $connection,
         private readonly ChannelRegistry $channels,
@@ -320,6 +323,11 @@ final class ChannelInbox
      * and inserting second would leave a window two concurrent webhook
      * deliveries fit through comfortably, and the symptom would be a duplicated
      * answer rather than an error.
+     *
+     * Only a uniqueness violation means "already handled". A deadlock, a lock
+     * timeout or a value too long for a column is a fault, and answering
+     * "duplicate" to one would drop a message on the floor while telling the
+     * channel it had been processed.
      */
     private function recordInbound(
         ChannelAccount $account,
@@ -335,8 +343,12 @@ final class ChannelInbox
                 'external_message_id' => $message->externalMessageId,
                 'status' => DeliveryStatus::Received,
             ]));
-        } catch (QueryException) {
-            return null;
+        } catch (QueryException $e) {
+            if ($this->isUniqueViolation($e)) {
+                return null;
+            }
+
+            throw $e;
         }
     }
 

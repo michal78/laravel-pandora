@@ -6,6 +6,7 @@ namespace Pandora\Providers\Credentials;
 
 use Illuminate\Contracts\Config\Repository as Config;
 use Pandora\Contracts\CredentialResolver;
+use Pandora\Support\ConfigFlag;
 
 /**
  * The default resolver: stored credentials first, configuration second.
@@ -31,7 +32,7 @@ final class DatabaseCredentialResolver implements CredentialResolver
 
     public function resolve(string $providerKey, ResolutionContext $context): ?Credential
     {
-        if ($this->config->get('pandora.providers.credentials.database', true) === true) {
+        if (ConfigFlag::enabled($this->config, 'pandora.providers.credentials.database', true)) {
             $stored = $this->fromDatabase($providerKey, $context);
 
             if ($stored !== null) {

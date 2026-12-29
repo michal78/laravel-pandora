@@ -13,6 +13,7 @@ use Pandora\Core\Actor\ActorManager;
 use Pandora\Jobs\StartAgentRun;
 use Pandora\Messages\MessageWriter;
 use Pandora\Realtime\RunBroadcaster;
+use Pandora\Runs\Enums\AutonomyLevel;
 use Pandora\Runs\Enums\RunState;
 use Pandora\Runs\Enums\TriggerType;
 use Pandora\Runs\Run;
@@ -53,6 +54,10 @@ final class PendingAgentRun
     private ?string $providerOverride = null;
 
     private ?string $modelOverride = null;
+
+    private ?AutonomyLevel $autonomy = null;
+
+    private ?string $automationId = null;
 
     public function __construct(
         private readonly Agent $agent,
@@ -161,8 +166,29 @@ final class PendingAgentRun
     }
 
     /**
+     * Run unattended, at most at this autonomy level.
+     *
+     * Written by the INSERT that creates the run, never stamped afterwards: on
+     * the `sync` queue driver the run has finished by the time `dispatch()`
+     * returns, and a level set then is a level the run never had. A run with
+     * no level is interactive and gets no autonomy clamp at all.
+     *
+     * The caller is responsible for clamping to the agent's own level; this
+     * records the decision, it does not make it.
+     */
+    public function autonomous(AutonomyLevel $level, ?string $automationId = null): self
+    {
+        $this->autonomy = $level;
+        $this->automationId = $automationId;
+
+        return $this;
+    }
+
+    /**
      * Deduplicate this run. A repeat delivery with the same key returns the
-     * run already created rather than starting a second one.
+     * run already created rather than starting a second one -- with no side
+     * effects at all: no second user message, no title or metadata rewrite,
+     * no state transition and no job.
      */
     public function idempotencyKey(string $key): self
     {
@@ -177,7 +203,11 @@ final class PendingAgentRun
      */
     public function dispatch(string $input): Run
     {
-        $run = $this->prepare($input);
+        [$run, $created] = $this->prepare($input);
+
+        if (! $created) {
+            return $run;
+        }
 
         $previous = $run->state;
         $run = $this->states->transition($run, RunState::Queued);
@@ -216,7 +246,11 @@ final class PendingAgentRun
 
     private function dispatchSynchronously(string $input): Run
     {
-        $run = $this->prepare($input);
+        [$run, $created] = $this->prepare($input);
+
+        if (! $created) {
+            return $run;
+        }
 
         $previous = $run->state;
         $run = $this->states->transition($run, RunState::Queued);
@@ -234,10 +268,29 @@ final class PendingAgentRun
     }
 
     /**
-     * Create the session, conversation, user message and run.
+     * Create the session, run and user message.
+     *
+     * Returns the run and whether THIS call created it. A repeated idempotency
+     * key is answered before anything is written, and again by the factory if
+     * a concurrent delivery got there between the lookup and the insert --
+     * either way the caller gets the first run back and must not touch it.
+     *
+     * The run is created before the user message so that losing that race
+     * leaves nothing behind. Nothing reads the message until a job runs, and
+     * no job is dispatched until this returns.
+     *
+     * @return array{0: Run, 1: bool}
      */
-    private function prepare(string $input): Run
+    private function prepare(string $input): array
     {
+        if ($this->idempotencyKey !== null) {
+            $existing = $this->runs->existing($this->idempotencyKey);
+
+            if ($existing !== null) {
+                return [$existing, false];
+            }
+        }
+
         $actor = $this->actor ?? $this->actors->current();
 
         $conversation = $this->conversation;
@@ -253,6 +306,30 @@ final class PendingAgentRun
             origin: $this->trigger->value,
         );
 
+        $metadata = array_filter([
+            'context' => $this->context === [] ? null : $this->context,
+            'stream' => $this->stream,
+        ], static fn (mixed $v): bool => $v !== null);
+
+        $run = $this->runs->create(
+            agent: $this->agent,
+            session: $session,
+            conversation: $conversation,
+            actor: $actor,
+            trigger: $this->trigger,
+            input: $input,
+            idempotencyKey: $this->idempotencyKey,
+            providerKey: $this->providerOverride,
+            modelKey: $this->modelOverride,
+            metadata: $metadata,
+            autonomyLevel: $this->autonomy,
+            automationId: $this->automationId,
+        );
+
+        if (! $run->wasRecentlyCreated) {
+            return [$run, false];
+        }
+
         if ($conversation !== null) {
             $this->conversations->titleFromMessage($conversation, $input);
 
@@ -265,28 +342,6 @@ final class PendingAgentRun
             );
         }
 
-        $run = $this->runs->create(
-            agent: $this->agent,
-            session: $session,
-            conversation: $conversation,
-            actor: $actor,
-            trigger: $this->trigger,
-            input: $input,
-            idempotencyKey: $this->idempotencyKey,
-        );
-
-        $overrides = array_filter([
-            'provider_key' => $this->providerOverride,
-            'model_key' => $this->modelOverride,
-        ]);
-
-        $metadata = array_filter([
-            'context' => $this->context === [] ? null : $this->context,
-            'stream' => $this->stream,
-        ], static fn (mixed $v): bool => $v !== null);
-
-        $run->forceFill($overrides + ['metadata' => $metadata])->save();
-
-        return $run;
+        return [$run, true];
     }
 }

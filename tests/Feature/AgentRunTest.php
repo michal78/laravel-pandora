@@ -125,6 +125,45 @@ it('deduplicates runs sharing an idempotency key', function (): void {
         ->and(Run::query()->count())->toBe(1);
 });
 
+it('answers a repeated idempotency key with the existing run and no side effects', function (): void {
+    // The repeat used to write a second user message, retitle the
+    // conversation, overwrite the run's metadata, queue StartAgentRun again
+    // -- and, once the first run had finished, throw InvalidRunTransition
+    // trying to move a completed run back to queued. ChannelInbox relies on
+    // this key to absorb redelivered channel messages.
+    $conversation = $this->makeConversation();
+    $runner = app(AgentRunner::class);
+
+    $first = $runner->agent($conversation->agent)
+        ->inConversation($conversation)
+        ->withContext(['source' => 'first'])
+        ->idempotencyKey('channel:1:msg-42')
+        ->run('Hello there');
+
+    expect($first->state)->toBe(RunState::Completed);
+
+    Queue::fake();
+
+    $second = $runner->agent($conversation->agent)
+        ->inConversation($conversation)
+        ->withContext(['source' => 'second'])
+        ->idempotencyKey('channel:1:msg-42')
+        ->dispatch('A different body');
+
+    $userMessages = Message::query()
+        ->where('conversation_id', $conversation->getKey())
+        ->where('role', MessageRole::User->value)
+        ->pluck('content')
+        ->all();
+
+    expect($second->getKey())->toBe($first->getKey())
+        ->and($second->refresh()->state)->toBe(RunState::Completed)
+        ->and($second->metadata['context'])->toBe(['source' => 'first'])
+        ->and($userMessages)->toBe(['Hello there']);
+
+    Queue::assertNotPushed(StartAgentRun::class);
+});
+
 it('records the provider failure and fails the run safely', function (): void {
     $this->fakeProvider()->willThrow(
         new ProviderUnavailable('upstream exploded', 'fake'),

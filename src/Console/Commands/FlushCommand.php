@@ -18,6 +18,17 @@ use Illuminate\Database\Connection;
  * settings survive, because losing them turns "clear the chats" into "set the
  * whole thing up again".
  *
+ * `--all` is not "everything". It adds the audit log and the configuration in
+ * CONFIGURATION below. Memory, embeddings, skills, workspaces, MCP servers and
+ * their approvals, and channel accounts are never touched by this command, and
+ * the warning says so rather than promising a clean slate it does not deliver.
+ *
+ * `--tenant` deletes only rows that carry that tenant's id. A table with no
+ * `tenant_id` column -- the model catalog and provider health are
+ * deployment-wide -- is SKIPPED under `--tenant`, because "this tenant's rows"
+ * of a table that has no tenants is every row, and deleting it would take the
+ * catalog away from every other tenant.
+ *
  * Deletes go through the query builder rather than Eloquent on purpose. Run
  * steps, audit entries and usage records are immutable at the model layer --
  * that is the point of them -- and this is the dedicated prune path their
@@ -29,7 +40,7 @@ final class FlushCommand extends Command
 
     protected $signature = 'pandora:flush
                             {--audit : Also delete the audit log}
-                            {--all : Also delete agents, credentials, the model catalog, health and settings}
+                            {--all : Also delete the audit log, agents, automations, credentials, the model catalog, provider health and settings (not memory, skills, workspaces, MCP or channels)}
                             {--tenant= : Only this tenant\'s data}
                             {--force : Skip the confirmation prompt}';
 
@@ -72,6 +83,12 @@ final class FlushCommand extends Command
         'agents',
     ];
 
+    /**
+     * What no option of this command deletes, named in its output so `--all`
+     * is not mistaken for a clean slate.
+     */
+    private const NEVER_FLUSHED = 'memory, embeddings, skills, workspaces, MCP servers and approvals, or channel accounts';
+
     public function handle(Connection $connection): int
     {
         /** @var string|null $tenant */
@@ -104,7 +121,15 @@ final class FlushCommand extends Command
 
             $query = $connection->table($name);
 
-            if ($tenant !== null && $connection->getSchemaBuilder()->hasColumn($name, 'tenant_id')) {
+            if ($tenant !== null) {
+                if (! $connection->getSchemaBuilder()->hasColumn($name, 'tenant_id')) {
+                    // Deployment-wide. Unfiltered, this delete used to empty
+                    // the table for every tenant on a single tenant's flush.
+                    $this->components->twoColumnDetail($name, '<fg=gray>kept: not tenant-scoped</>');
+
+                    continue;
+                }
+
                 $query->where('tenant_id', $tenant);
             }
 
@@ -116,12 +141,11 @@ final class FlushCommand extends Command
 
         $this->components->info(sprintf('Deleted %s row(s).', number_format($deleted)));
 
-        if ($this->option('all') !== true) {
-            $this->components->twoColumnDetail(
-                '<fg=gray>Kept</>',
-                '<fg=gray>agents, automations, credentials, models, settings</>',
-            );
-        }
+        $kept = $this->option('all') === true
+            ? self::NEVER_FLUSHED
+            : 'agents, automations, credentials, models, settings, '.self::NEVER_FLUSHED;
+
+        $this->components->twoColumnDetail('<fg=gray>Kept</>', "<fg=gray>{$kept}</>");
 
         return self::SUCCESS;
     }
@@ -131,8 +155,15 @@ final class FlushCommand extends Command
         $scope = $tenant === null ? 'every tenant' : "tenant [{$tenant}]";
 
         $this->components->warn($this->option('all') === true
-            ? "This deletes ALL Pandora data for {$scope}, including agents and credentials."
+            ? 'This deletes Pandora activity, the audit log, agents, automations, credentials, models, '
+                ."provider health and settings for {$scope}. It does NOT delete ".self::NEVER_FLUSHED.'.'
             : "This deletes Pandora conversations, runs and usage for {$scope}.");
+
+        if ($tenant !== null) {
+            $this->components->warn(
+                'Deployment-wide tables (the model catalog, provider health) are kept under --tenant.',
+            );
+        }
     }
 
     private function tableName(string $table): string

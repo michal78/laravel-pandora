@@ -159,6 +159,27 @@ it('counts depth from the root of the tree', function (): void {
         ->and($decision->refusal)->toBe(DelegationRefusal::DepthExceeded);
 });
 
+it('reads a limit that env() left as a string', function (): void {
+    // PANDORA_MAX_DELEGATION_DEPTH=1 arrives as '1'. The guard compared it
+    // with `=== 1`, which a string never matches.
+    config()->set('pandora.delegation.max_depth', '1');
+
+    $guard = app(DelegationGuard::class);
+
+    $middleAgent = $this->makeAgent([
+        'slug' => 'string-middle',
+        'delegation_policy' => ['allow' => ['string-leaf']],
+    ]);
+    $leafAgent = $this->makeAgent(['slug' => 'string-leaf']);
+
+    $middleRun = $this->makeRun(['agent_id' => $middleAgent->getKey(), 'delegation_depth' => 1]);
+
+    $decision = $guard->decide($middleRun, $middleAgent, $leafAgent);
+
+    expect($decision->refusal)->toBe(DelegationRefusal::DepthExceeded)
+        ->and($decision->reason)->toContain('limited to 1 level and');
+});
+
 it('honours a raised limit', function (): void {
     config()->set('pandora.delegation.max_depth', 5);
 

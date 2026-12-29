@@ -162,6 +162,25 @@ it('derives every exception from the Pandora hierarchy', function (): void {
     }
 });
 
+it('derives every throwable in the source tree from the Pandora hierarchy, wherever it lives', function (): void {
+    // The rule is "every exception", not "every class in Exceptions\". The
+    // namespace check above let `Testing\StoppedByCaller` extend a bare
+    // RuntimeException unnoticed.
+    $offenders = [];
+
+    foreach (array_keys(pandoraSourceClasses()) as $class) {
+        if ($class === PandoraException::class || ! class_exists($class)) {
+            continue;
+        }
+
+        if (is_subclass_of($class, Throwable::class) && ! is_subclass_of($class, PandoraException::class)) {
+            $offenders[] = $class;
+        }
+    }
+
+    expect($offenders)->toBe([]);
+});
+
 it('keeps context providers behind their contract', function (): void {
     foreach (array_keys(pandoraSourceClasses()) as $class) {
         if (str_starts_with($class, 'Pandora\Context\Providers\\')) {
@@ -239,18 +258,14 @@ it('lets nothing but the gatekeeper decide a tool call', function (): void {
     // Every layer runs, in order, in one place. A second call site is a second
     // chance to forget one.
     //
-    // The MCP server is the one deliberate exception and it is named here
-    // rather than excluded by a pattern, so adding a third requires editing
-    // this line. It cannot use the gatekeeper: layers 2 and 3 ask what an
-    // AGENT and a TENANT allow, and a protocol call has no agent. The exposure
-    // allowlist plays that part, and the ability check it does perform is
-    // asserted directly by McpServer/AuthorizationTest -- the invariant's
-    // PURPOSE is kept even though its letter cannot be.
+    // No exceptions. The MCP server used to be one, calling a tool's
+    // authorize() itself and skipping the tenant, policy and risk-approval
+    // layers on the way; it now builds a context whose agent allowlist is the
+    // exposure allowlist and asks the gatekeeper like everything else.
     $offenders = [];
 
     foreach (pandoraSourceClasses() as $class => $path) {
-        if ($class === ToolGatekeeper::class
-            || $class === 'Pandora\Mcp\Server\McpServerController') {
+        if ($class === ToolGatekeeper::class) {
             continue;
         }
 

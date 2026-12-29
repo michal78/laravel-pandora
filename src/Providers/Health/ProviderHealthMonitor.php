@@ -10,6 +10,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Pandora\Audit\AuditLogger;
 use Pandora\Providers\Data\ProviderHealth;
+use Pandora\Support\ConfigFlag;
 
 /**
  * What the router, the Providers page and `pandora:status` all read.
@@ -32,6 +33,14 @@ final class ProviderHealthMonitor
      */
     public function record(string $providerKey, ProviderHealth $health): ProviderHealthRecord
     {
+        // `unknown` is a probe saying it cannot tell -- the laravel-ai adapter
+        // always says so, because a paid completion is not an acceptable probe.
+        // Counting it as a failure degraded every such connection after a few
+        // probes, and the router then refused a provider nothing was wrong with.
+        if ($health->status === 'unknown') {
+            return $this->rowFor($providerKey);
+        }
+
         return $health->status === 'healthy'
             ? $this->recordSuccess($providerKey, $health->latencyMs)
             : $this->recordFailure($providerKey, $health->message ?? $health->status);
@@ -118,7 +127,7 @@ final class ProviderHealthMonitor
      */
     public function isUsable(string $providerKey): bool
     {
-        if ($this->config->get('pandora.providers.health.enabled', true) !== true) {
+        if (! ConfigFlag::enabled($this->config, 'pandora.providers.health.enabled', true)) {
             return true;
         }
 

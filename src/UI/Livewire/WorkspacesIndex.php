@@ -72,9 +72,16 @@ final class WorkspacesIndex extends Component
     /** A file an operator is putting into the workspace being browsed. */
     public ?TemporaryUploadedFile $file = null;
 
+    /**
+     * `pandora.workspaces.access` to see the page at all, as the navigation
+     * and the download route already required. A workspace listing names
+     * every root, disk and file an agent can reach, which is not something
+     * `pandora.access` alone was meant to show.
+     */
     public function mount(): void
     {
         PandoraGate::authorize('access');
+        PandoraGate::authorize('workspaces.access');
     }
 
     public function startCreating(): void
@@ -426,6 +433,10 @@ final class WorkspacesIndex extends Component
             return view('pandora::livewire.workspaces-soon')
                 ->layout('pandora::layouts.app', ['title' => 'Workspaces']);
         }
+
+        // Again on every render, not only at mount: a Livewire update is a
+        // new request, and an ability can be withdrawn between the two.
+        PandoraGate::authorize('workspaces.access');
 
         $workspace = $this->workspace();
         $entries = [];

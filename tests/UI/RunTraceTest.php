@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Support\Facades\Gate;
 use Livewire\Livewire;
 use Pandora\Approvals\Approval;
 use Pandora\Approvals\ApprovalManager;
@@ -73,7 +74,11 @@ it('renders the approval request and the response that resolved it', function ()
 
 it('shows an argument diff openly, not behind a disclosure', function (): void {
     // A policy that silently rewrote what the model asked for is exactly what
-    // a person reading a trace needs to see without looking for it.
+    // a person reading a trace needs to see without looking for it. The values
+    // are tool arguments, so this reader holds `tools.io.view`; without it the
+    // trace names the changed fields only (Security/RunAccessTest).
+    Gate::define('pandora.tools.io.view', static fn (): bool => true);
+
     app()->instance(ToolPolicy::class, new class implements ToolPolicy
     {
         public function evaluate(Tool $tool, ToolInput $input, ToolContext $context): PolicyDecision

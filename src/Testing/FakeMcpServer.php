@@ -34,8 +34,13 @@ use Pandora\Mcp\Transport\McpTransportContract;
  * $fake = new FakeMcpServer;
  * $fake->offer('lookup_invoice', 'Look up an invoice by number.');
  *
- * app()->instance(McpTransportContract::class, $fake);
+ * app()->bind(\Pandora\Mcp\Transport\HttpTransport::class, fn () => $fake);
  * ```
+ *
+ * Bind it as `HttpTransport` (or `StdioTransport` for a stdio row). Binding
+ * `McpTransportContract` does nothing: `TransportFactory` resolves the concrete
+ * transport for each server's configured kind, and never asks the container
+ * for the contract.
  */
 final class FakeMcpServer implements McpTransportContract
 {

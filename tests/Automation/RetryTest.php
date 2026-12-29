@@ -7,6 +7,7 @@ use Pandora\Automation\Automation;
 use Pandora\Automation\AutomationDispatcher;
 use Pandora\Automation\AutomationScheduler;
 use Pandora\Automation\AutonomyBudget;
+use Pandora\Automation\Enums\DisabledBy;
 use Pandora\Jobs\RunAutomation;
 use Pandora\Tests\Fixtures\AutomationFactory;
 
@@ -32,7 +33,7 @@ it('disables the automation after the configured number of consecutive failures'
         $automation->forceFill(['consecutive_failures' => $attempt])->save();
     }
 
-    $budget->disable($automation, 'Disabled after 3 consecutive failures.');
+    $budget->disable($automation, 'Disabled after 3 consecutive failures.', DisabledBy::RetryPolicy);
 
     expect($automation->refresh()->enabled)->toBeFalse()
         ->and($automation->disabled_reason)->toContain('3 consecutive failures')
@@ -96,7 +97,7 @@ it('honours the disable_after_failures default from configuration', function ():
 it('leaves a disabled automation out of the scheduler\'s query', function (): void {
     $automation = AutomationFactory::due();
 
-    app(AutonomyBudget::class)->disable($automation, 'Enough.');
+    app(AutonomyBudget::class)->disable($automation, 'Enough.', DisabledBy::AutonomyBudget);
 
     /** @var Automation $reloaded */
     $reloaded = $automation->refresh();

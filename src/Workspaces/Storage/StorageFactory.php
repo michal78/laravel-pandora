@@ -6,6 +6,7 @@ namespace Pandora\Workspaces\Storage;
 
 use Illuminate\Contracts\Filesystem\Factory as FilesystemFactory;
 use Pandora\Audit\AuditLogger;
+use Pandora\Exceptions\WorkspaceDenied;
 use Pandora\Workspaces\Denials;
 use Pandora\Workspaces\Workspace;
 
@@ -33,7 +34,10 @@ final readonly class StorageFactory
         $denials = new Denials($workspace, $this->audit);
         $disk = trim($workspace->disk);
 
-        if ($disk === '' || $this->isLocal($disk)) {
+        // An empty `disk` is a row from before the column had a reader, and
+        // it has always meant the filesystem. A NAMED disk is resolved by its
+        // driver and nothing else.
+        if ($disk === '' || self::isLocalDisk($disk)) {
             return new LocalStorage($workspace, $denials);
         }
 
@@ -48,12 +52,25 @@ final readonly class StorageFactory
      * only conventionally named. Guessing from the name would put the
      * filesystem adapter -- with its symlink handling and its `realpath` --
      * in front of an object store, where every one of those calls is wrong.
+     *
+     * A disk with no configured driver is refused, not guessed. It used to be
+     * treated as local, so a misspelled `s3` disk quietly wrote a workspace to
+     * this container's filesystem -- the silent fallback ADR-0013 rules out,
+     * where every other node reads past the file and nothing looks wrong.
+     *
+     * Shared with `WorkspaceRoots`, so the two places that ask this question
+     * cannot answer it differently.
+     *
+     * @throws WorkspaceDenied
      */
-    private function isLocal(string $disk): bool
+    public static function isLocalDisk(string $disk): bool
     {
-        /** @var string|null $driver */
         $driver = config("filesystems.disks.{$disk}.driver");
 
-        return $driver === null || $driver === 'local';
+        if (! is_string($driver) || $driver === '') {
+            throw WorkspaceDenied::diskNotConfigured($disk);
+        }
+
+        return $driver === 'local';
     }
 }

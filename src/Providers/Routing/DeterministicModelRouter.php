@@ -136,11 +136,37 @@ final class DeterministicModelRouter implements ModelRouter
     }
 
     /**
+     * A fallback reference, as `[provider, model]`.
+     *
+     * Two spellings name a provider: `provider/model`, the original, and
+     * `provider:model`, which is what `AgentBlueprint::fallback()` and the
+     * quick-start documented while the router only understood the first -- so
+     * `openai:gpt-4o` was silently read as a model called `openai:gpt-4o` on
+     * the agent's own provider.
+     *
+     * The colon is honoured only when what precedes it is a CONFIGURED
+     * provider key, because a colon is also legal inside a model name: Ollama
+     * tags are `llama3:8b`, and a bare `llama3:8b` must keep meaning that model
+     * on the agent's provider. `ollama:llama3:8b` splits at the first colon.
+     * A slash keeps its old meaning unconditionally, so every reference that
+     * routed before routes identically now.
+     *
      * @return array{0: string, 1: string}
      */
     private function split(string $reference, string $defaultProvider): array
     {
-        $separator = strpos($reference, '/');
+        $colon = strpos($reference, ':');
+        $slash = strpos($reference, '/');
+
+        if ($colon !== false
+            && $colon > 0
+            && ($slash === false || $colon < $slash)
+            && $this->providers->has(substr($reference, 0, $colon))
+        ) {
+            return [substr($reference, 0, $colon), substr($reference, $colon + 1)];
+        }
+
+        $separator = $slash;
 
         return $separator === false
             ? [$defaultProvider, $reference]

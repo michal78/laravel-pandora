@@ -71,6 +71,22 @@ final class WorkspaceDenied extends PandoraException
     }
 
     /**
+     * A workspace names a disk that `filesystems.php` does not configure.
+     *
+     * A configuration mistake -- usually a misspelling -- and refused as one.
+     * It used to be read as "local", which wrote the workspace to whichever
+     * container served the request: the silent fallback ADR-0013 forbids.
+     */
+    public static function diskNotConfigured(string $disk): self
+    {
+        return new self(
+            "The workspace disk [{$disk}] has no driver configured. Define it under "
+                .'filesystems.disks, or correct the disk name.',
+            'disk_not_configured',
+        );
+    }
+
+    /**
      * A workspace was asked for under a root no operator declared.
      *
      * The key is named back because a key is not a path: it is the vocabulary
@@ -99,6 +115,7 @@ final class WorkspaceDenied extends PandoraException
         return match ($this->reason) {
             'quota_exceeded' => 'The workspace is full.',
             'disk_unavailable' => 'The workspace storage cannot be reached right now. Try again, or work without files.',
+            'disk_not_configured' => 'Workspace storage is not configured correctly. Please contact an administrator.',
             'no_workspace' => 'This agent has no workspace.',
             'root_not_permitted' => 'That storage root is not one an operator has made available.',
             'mime_not_allowed' => 'That kind of file is not allowed in this workspace.',

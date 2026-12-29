@@ -1,6 +1,6 @@
 # ADR-0010: Deployment configuration stays in config; only runtime settings go in the database
 
-- **Status:** accepted
+- **Status:** superseded by [ADR-0018](0018-configuration-and-runtime-state-as-shipped.md) (2026-12-05)
 - **Date:** 2026-08-05
 
 ## Context
@@ -28,3 +28,11 @@ it at 2am without a deploy, it is a setting.
 - The Settings UI is smaller than users may initially expect, and the docs explain why.
 - `pandora:doctor` validates config and surfaces diagnostics at deploy time rather than at 2am.
 - Config changes to security-relevant values are visible in version control, where they belong.
+
+## Superseded — 2026-12-05
+
+The runtime half of this decision was never built. `pandora_settings` is migrated and unused;
+budgets and approval expiry are configuration; agent enablement is a column on the agent row; there
+is no default agent and no `pandora:doctor`. ADR-0018 records what shipped and keeps the rule of
+thumb above, with runtime state living on the typed row it describes instead of in a settings
+table.

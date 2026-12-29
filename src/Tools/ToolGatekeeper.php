@@ -255,7 +255,14 @@ final class ToolGatekeeper
         // namespaced name. An unapproved tool is not here at all -- it is not
         // advertised and then refused, it is never offered, which is what
         // criterion 17 asks for.
-        $remote = app(RemoteToolResolver::class)->available($context->agent);
+        // Filtered by the same layers the call path applies, so a remote tool
+        // the deny list or a delegation intersection would refuse is not
+        // offered and then refused.
+        $remote = array_values(array_filter(
+            app(RemoteToolResolver::class)->available($context->agent),
+            fn (Tool $tool): bool => $this->agentAllows($context, $tool)
+                && $this->tenantAllows($context, $tool),
+        ));
 
         return [...$definitions, ...$this->registry->describe($remote)];
     }
@@ -311,24 +318,32 @@ final class ToolGatekeeper
 
     private function agentAllows(ToolContext $context, Tool $tool): bool
     {
+        // Deny beats everything, a remote tool included: an operator who wrote
+        // `group:mcp` or a namespaced name into the deny list meant it, and an
+        // approval granted elsewhere must not quietly outrank that.
+        if (ToolReference::matches($tool, $context->agent->deniedTools())) {
+            return false;
+        }
+
+        // A delegated run is narrowed to its frozen intersection whatever the
+        // tool's origin. `AbilityIntersection` puts the remote tools both
+        // sides hold into that list, so a child reaches a remote tool only if
+        // its parent could have reached it too.
+        if (! $this->intersectionAllows($context, $tool)) {
+            return false;
+        }
+
         // A remote tool's allowlist IS its approval: per agent, per tool, of a
         // specific hash, checked when it was resolved a moment ago. Consulting
         // `allowedTools()` as well would mean granting the same thing twice in
-        // two places, and the second one would drift.
+        // two places, and the second one would drift. The approval replaces
+        // the allowlist check and nothing else.
         if ($tool instanceof RemoteTool) {
             return true;
         }
 
         /** @var list<string> $always */
         $always = $this->config->get('pandora.tools.always_available', []);
-
-        if (ToolReference::matches($tool, $context->agent->deniedTools())) {
-            return false;
-        }
-
-        if (! $this->intersectionAllows($context, $tool)) {
-            return false;
-        }
 
         return ToolReference::matches($tool, $context->agent->allowedTools())
             || ToolReference::matches($tool, $always);

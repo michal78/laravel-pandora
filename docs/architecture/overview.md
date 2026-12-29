@@ -1,7 +1,8 @@
 # Architecture Overview
 
-> Status: Phase 0 (discovery). This is the design of record. Implementation status lives in
-> `docs/development/progress.md`.
+> Status: written in Phase 0 as the design of record; sections 3.1, 3.2, 4, 5 and 6 revised
+> 2026-12-05 to describe what shipped. Sections 1 and 2 are the original reasoning and are kept as
+> such. Implementation status lives in `docs/development/progress.md`.
 
 ## 1. The forces
 
@@ -85,6 +86,14 @@ Streaming is not in tension with Approach C once you separate the two timescales
 The browser therefore has two independent paths to correct state: the live broadcast, and the
 database. It never depends on the broadcast alone. This is the rule stated in `realtime-model.md`.
 
+*As shipped:* the server half is built — deltas are coalesced, persisted and broadcast together,
+the broadcast redacted across chunk boundaries. The packaged control center has no JavaScript build
+of its own, so by default it loads no Echo client and polls the database, which is then the only
+path its pages use. When broadcasting is on and the host names its own Echo bundle
+(`pandora.ui.vite` or `pandora.ui.head_view`), the chat and run-detail pages take both paths: the
+chat appends deltas in the browser, and polling becomes a fallback for when Echo is disconnected.
+See `realtime-model.md` §6 and ADR-0011's amendment.
+
 ---
 
 ## 3. Recommended architecture
@@ -94,21 +103,21 @@ database. It never depends on the broadcast alone. This is the rule stated in `r
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │ Entry points                                                     │
-│  Livewire chat · API · Artisan · Scheduler · Event listener      │
-│  Webhook · Channel adapter · DelegateToAgent tool                │
+│  Facade / PendingAgentRun · Livewire chat · Artisan · Scheduler  │
+│  Event listener · Webhook · Channel adapter · delegate tool      │
 └───────────────────────────┬─────────────────────────────────────┘
                             │  creates a Run (pending) + records Trigger
                             ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │ Runs module — the state machine                                  │
-│  RunRepository · RunStateMachine · RunLock · BudgetGuard         │
+│  RunFactory · RunStateMachine · RunLock · (Usage) BudgetGuard    │
 └───────────────────────────┬─────────────────────────────────────┘
                             │  dispatch
                             ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│ Jobs (queue: pandora-agents / pandora-tools)                     │
+│ Jobs (queue keys: agents / tools)                                │
 │  StartAgentRun → ContinueAgentRun ⇄ ExecuteToolCall              │
-│                → ResumeApprovedRun                               │
+│                → ResumeApprovedRun · ResumeRunWithUserReply      │
 └───────────────────────────┬─────────────────────────────────────┘
                             ▼
 ┌──────────────┬──────────────┬──────────────┬────────────────────┐
@@ -125,45 +134,62 @@ database. It never depends on the broadcast alone. This is the rule stated in `r
                             │  redacted, versioned DTOs
                             ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│ Realtime (Reverb) → Livewire control center                      │
+│ Realtime broadcasts (optional) · control center (live or polls)  │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
 ### 3.2 Module boundaries
 
-Modules are directories under `src/` with explicit public surfaces. The rule that prevents an
-`AgentService` god object is enforced by an **architecture test**, not by discipline:
+Modules are directories under `src/`. The rules that keep them apart are asserted by
+`tests/Architecture/ModuleBoundaryTest.php` (and `NoOutboundHttpFromToolsTest.php`) with reflection
+over `src/`, not left to discipline. The ones that shape the architecture:
 
-- A module may depend on `Core`, `Contracts` and `Support` freely.
-- Cross-module dependencies must go through a contract in `Contracts/`, not a concrete class.
-- `Runs` is the only module permitted to transition run state.
-- No class may exceed one module's responsibility; there is no `PandoraManager`. The `Pandora` facade
-  is a thin ergonomic entry point that delegates to module services and contains no logic.
+- Only `RunStateMachine` may write `$run->state`.
+- Only `ToolGatekeeper` decides a tool call, and a tool executes from exactly one place.
+- No `Livewire\` or `Illuminate\Http\Request` inside `Runs`, `Providers`, `Context`, `Tools` or
+  `Approvals`.
+- Vendor SDK types only inside `src/Providers/Adapters/`; `Laravel\Ai` only inside its own adapter.
+- Every broadcast event extends `PandoraBroadcastEvent`; every throwable extends `PandoraException`;
+  everything in `Contracts\` is an interface.
+- Usage is recorded from exactly one place, and a credential secret is read only where one is sent.
+- No god object. There is no `PandoraManager`; the `Pandora` facade is a thin ergonomic entry point
+  that delegates to module services.
+
+The Phase 0 design also said every cross-module dependency would go through a contract in
+`Contracts/`. That is not enforced and not true: modules use each other's concrete classes freely,
+and `Contracts/` holds the extension points a host or package implements, not every internal seam.
 
 | Module | Owns |
 |---|---|
-| `Core` | Service provider, config, container bindings, tenancy + actor resolution, correlation IDs |
+| `Core` | Tenancy + actor resolution, correlation IDs |
 | `Agents` | Agent entity, `AgentDefinition` classes, registry, definition↔DB sync |
-| `Conversations` | Conversations, sessions, participants, forking, titles |
-| `Messages` | Message entity, roles/types, attachments, incremental streaming writes |
-| `Runs` | Run entity, state machine, steps, locking, budgets, cancellation, resumption |
-| `Providers` | Provider contracts, adapters, credential resolution, normalisation, health |
-| `Models` | Model catalog, capabilities, pricing, the model router |
-| `Tools` | Tool contract, registry, schema generation, validation, policy, execution |
-| `Skills` | Skill format, storage, validation, progressive loading, import/export |
+| `Conversations` | Conversations, sessions, participants |
+| `Messages` | Message entity, roles/types, incremental streaming writes |
+| `Runs` | Run entity, state machine, steps, locking, cancellation, resumption |
+| `Jobs` | The queued jobs that drive a run and an automation |
+| `Providers` | Provider adapters, credential resolution, normalisation, health, model catalog, router |
+| `Tools` | Tool base class, registry, schema generation, validation, policy, gatekeeper, execution |
+| `Skills` | Skill entity (instructions only; not composed into prompts — ADR-0008) |
 | `Memory` | Memory items, scoping, retrieval, embedding + vector contracts, curation |
-| `Context` | Context provider pipeline, budgeting, redaction, context files |
+| `Context` | Context provider pipeline, budgeting, context files |
 | `Approvals` | Approval entity, request/resolve, scopes, expiry, pause/resume integration |
-| `Automation` | Automations, schedules, misfire/concurrency policy, run history |
-| `Triggers` | Trigger contracts, event/webhook/schedule/manual sources |
-| `Channels` | Channel contract, web chat, identity linking, normalisation |
+| `Automation` | Automations, schedules, misfire/concurrency policy, autonomy budget, event bindings, webhooks |
+| `Delegation` | Agent-to-agent calls, depth limit, ability intersection |
+| `Channels` | Channel contract, inbox, identity linking, delivery |
 | `Realtime` | Broadcast event DTOs, channel authorization, delta coalescing |
-| `Workspaces` | Sandboxed filesystem, path containment, quotas |
-| `Mcp` | MCP client, server registry, schema caching, optional MCP server |
-| `Usage` | Usage normalisation, cost estimation, budget enforcement |
-| `Audit` | Append-only audit log, redaction |
-| `Health` | Probes, doctor checks |
-| `UI` | Livewire components, Blade views, navigation, authorization |
+| `Workspaces` | File workspaces on local or object storage, path containment, quotas |
+| `Mcp` | MCP client, server registry, schema hashing, approvals, the optional MCP server |
+| `Extensions` | Inspection of installed Composer packages (ADR-0016) |
+| `Usage` | Usage records, cost estimation, budget enforcement |
+| `Audit` | Append-only audit log and the `AuditTrail` reader |
+| `UI` | Livewire components, Blade views, the download controller, page authorization (`PandoraGate`, `RunAccess`) |
+| `Console` | Artisan commands |
+| `Support` | Redaction, config helpers, shared concerns |
+| `Testing` | `FakeChannel`, `FakeMcpServer`, provider contract tests and fixtures (`FakeProvider` itself is an adapter under `Providers/Adapters/`) |
+
+`src/Health`, `src/Models` and `src/Triggers` exist as empty directories from the Phase 0 layout.
+Health probing lives in `Providers` and `Mcp`; the model catalog and router in `Providers`; triggers
+in `Automation`. There is no doctor command.
 
 ### 3.3 The execution loop
 
@@ -183,12 +209,13 @@ Modules are directories under `src/` with explicit public surfaces. The rule tha
     - `deny` → append `tool_result` (error), continue loop.
     - `require_approval` → create `Approval`, transition to `waiting_for_approval`, broadcast, **stop
       dispatching**. The run now costs nothing until a human acts.
-    - `allow` / `modify_arguments` → dispatch `ExecuteToolCall` on `pandora-tools`.
+    - `allow` / `modify_arguments` → dispatch `ExecuteToolCall` on the `tools` queue.
 11. When all tool results are in, dispatch the next `ContinueAgentRun`.
 12. Release the lock. Persist usage. Broadcast the new state.
 
 Every branch either dispatches a continuation, reaches a terminal state, or parks in a waiting state.
-There is no branch that silently does nothing — that is an architecture-test invariant.
+There is no branch that silently does nothing. That is a design rule held by review and by the
+job tests in `tests/Queue/`, not by an architecture test.
 
 ### 3.4 Run states
 
@@ -209,41 +236,34 @@ machine and performed inside a transaction with the run row locked.
 
 ---
 
-## 4. Proposed directory structure
+## 4. Directory structure
 
 ```
 laravel-pandora/
 ├── composer.json
 ├── config/pandora.php
-├── database/
-│   ├── migrations/
-│   └── factories/
-├── resources/views/
-│   ├── layouts/          components/       pages/
+├── database/migrations/
+├── resources/views/          # layouts/ components/ livewire/ errors/ — namespaced pandora::
 ├── routes/
-│   ├── web.php  api.php  channels.php  console.php
+│   ├── web.php  webhooks.php  channels.php
 ├── src/
-│   ├── PandoraServiceProvider.php
+│   ├── PandoraServiceProvider.php   Pandora.php
 │   ├── Facades/Pandora.php
-│   ├── Contracts/            # every extension point; the package's public seam
-│   ├── Core/                 # bootstrap, config, tenancy, actor, correlation
-│   ├── Agents/  Conversations/  Messages/  Runs/
-│   ├── Providers/  Models/  Tools/  Skills/
+│   ├── Contracts/            # extension points a host or package implements
+│   ├── Core/                 # tenancy, actor, correlation
+│   ├── Agents/  Conversations/  Messages/  Runs/  Jobs/
+│   ├── Providers/  Tools/  Skills/  Delegation/
 │   ├── Memory/  Context/  Approvals/
-│   ├── Automation/  Triggers/  Channels/
+│   ├── Automation/  Channels/  Extensions/
 │   ├── Realtime/  Workspaces/  Mcp/
-│   ├── Usage/  Audit/  Health/
-│   ├── UI/                   # Livewire components + view models
+│   ├── Usage/  Audit/
+│   ├── UI/                   # Livewire components, Http/ controllers, page authorization
 │   ├── Console/Commands/
-│   ├── Http/                 # controllers, resources, middleware, requests
-│   ├── Jobs/
 │   ├── Exceptions/
-│   ├── Support/              # DTO base, redaction, ULID, enums, JSON schema
-│   └── Testing/              # FakeProvider, FakeTool, contract test suites
-├── tests/
-│   ├── Unit/ Feature/ Integration/ Architecture/ Security/
-│   ├── Realtime/ Queue/ Provider/ Database/ UI/
-│   └── Fixtures/ExampleApp/  # the documented example application
+│   ├── Support/              # redaction, config helpers, shared concerns
+│   └── Testing/              # FakeChannel, FakeMcpServer, provider contract tests
+├── tests/                    # Pest, one directory per module plus Architecture/ Security/
+│                             # Performance/ Database/ Queue/ Feature/ Unit/
 └── docs/
 ```
 
@@ -255,48 +275,54 @@ Runs/
 ├── RunStep.php
 ├── Enums/RunState.php  Enums/RunStepType.php
 ├── RunStateMachine.php
-├── RunRepository.php
+├── RunFactory.php
 ├── RunLock.php
-└── Events/                  # domain events (not broadcast DTOs)
+└── RunCanceller.php
 ```
 
 ---
 
 ## 5. Control-center page map
 
-Sixteen groups. Each page is authorized independently (`security-model.md`).
+Fourteen pages as shipped (the Phase 0 design listed nineteen groups). Each is authorized
+independently (`security-model.md` §5).
 
-| Group | Pages |
+| Page | What it holds |
 |---|---|
-| Dashboard | status, attention items, health, usage summary |
-| Chat | conversation list, thread, composer, tool cards, approval cards |
-| Conversations | search, filter, tags, archive, fork, usage |
-| Agents | index; detail tabs: Overview · Instructions · Models · Limits & Autonomy · Automations · Runs · Usage · Skills · Memory · Workspace · Permissions · Channels (built, Phases 3.5 to 8) — Tools remains a stub, filled by the phase that builds tool grants |
-| Runs | active / waiting / completed / failed / cancelled; run detail timeline; raw trace (admin only) |
-| Tools | registry, schema, risk, policy, executions, success rates, test console |
-| Skills | installed, validation, import/export, editor, warnings |
-| Providers | credentials status, models, capabilities, health, latency, cost, fallbacks, test connection |
-| Automations | list with next/last run, editor (overview · schedule · behaviour · history · webhook), occurrence history including refusals, manual run, webhook secret rotation, the agent-proposal queue (built, Phase 4) |
-| Approvals | pending / approved / denied / expired, audit history |
-| Memory | search, scope, type, sensitivity, suggested memories awaiting review (built, Phase 5) |
-| Workspaces | listing, containment-checked browsing, quota and recount (built, Phase 5); editor, preview, upload/download and diffs remain Future |
-| Channels | installed adapters, accounts, identities and whether each is linked, recent deliveries, delivery test (built, Phase 8). It can unlink and cannot link: an operator's belief about who owns a remote handle is not evidence (ADR-0015) |
-| Extensions | what Composer installed, what each package declares, what it actually registered, and the difference. Read-only by construction — no install, update or fetch (ADR-0016) |
-| MCP | servers, transport, health, discovered tools, agent access, server settings |
-| Usage | tokens, requests, cost, filters, export |
-| Logs & Audit | audit records with actor/tenant/correlation filters |
-| Health | queue, workers, scheduler, Reverb, DB, cache, probes, stalled runs, storage, version |
-| Settings | 18 sections; runtime settings only — deployment config stays in `config/pandora.php` |
+| Dashboard | recent runs, system status |
+| Chat | conversation list, thread (newest 50 messages, load earlier), composer, tool cards, approval cards |
+| Agents | index; detail tabs: Overview · Instructions · Models · Limits & Autonomy · Automations · Runs · Usage · Skills (read-only list) · Memory · Workspace · Permissions · Channels |
+| Runs | list by state; run detail with the trace paginated at 50 steps; raw trace and errors for `runs.trace.view` |
+| Tools | registry: name, group, risk, approval requirement, version, description, schema |
+| Providers | credential status, models, capabilities, health, pricing |
+| Automations | list with next/last run, editor (overview · schedule · behaviour · history · webhook), occurrence history including refusals, manual run, webhook secret rotation, the agent-proposal queue |
+| Approvals | pending and resolved approvals |
+| Memory | search, scope, type, sensitivity, suggested memories awaiting review |
+| Workspaces | listing, containment-checked browsing, quota and recount, streamed download |
+| Channels | installed adapters, accounts, identities and whether each is linked, recent deliveries. It can unlink and cannot link (ADR-0015); a separate page redeems a link code |
+| Extensions | what Composer installed, what each package declares and registered, and the difference. Read-only by construction (ADR-0016) |
+| MCP | servers, transport, health, discovered tools, per-agent approval by schema hash |
+| Usage | per-model tokens, requests and cost aggregated over a selected period; recent calls |
 
-## 6. Two installation modes
+Not built, though Phase 0 planned them: a Conversations page, a Skills page (no import, editor or
+validation — ADR-0008), a Logs & Audit page (the audit log is readable through the `AuditTrail`
+contract, gated by `pandora.audit.view`), a Health page (`pandora:status` covers part of it) and a
+Settings page (ADR-0018).
 
-**Headless framework mode** — the default. Service provider, contracts, migrations, jobs, facade,
-API. No routes, no Livewire, no views. `pandora.ui.enabled = false`.
+## 6. Installation modes
 
-**Full control-center mode** — additionally registers routes, Livewire components, views, navigation
-and broadcast channels.
+**Full control-center mode** — the default. `pandora.routes.enabled` and `pandora.ui.enabled` both
+default to true, so installing the package (with Livewire present) registers the control center's
+routes under `pandora.routes.prefix`, behind `pandora.routes.middleware` (`web`, `auth`).
 
-Nothing — routes, assets, migrations — is forced on an application that has not opted in.
+**Headless mode** — set `pandora.ui.enabled = false`. The service provider, contracts, migrations,
+jobs and facade work as before; no control-center routes or Livewire components are registered.
+Setting `pandora.routes.enabled = false` also withdraws the automation webhook route. Broadcast
+channel authorization is registered whenever `pandora.realtime.enabled` is on, and the MCP server
+route only when `pandora.mcp.server.enabled` is on (off by default). There is no HTTP API.
+
+Migrations are not loaded from the package: `pandora:install` (or `vendor:publish --tag=pandora-migrations`)
+publishes them into the host, which runs them.
 
 ## 7. Related documents
 

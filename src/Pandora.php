@@ -160,8 +160,23 @@ final class Pandora
         return $this->container->make(RunCanceller::class)->cancel($model, $reason);
     }
 
+    /**
+     * The released version this code is.
+     *
+     * Bumped in the same commit that renames the CHANGELOG's release heading.
+     * `Feature/VersionTest` fails until the two agree, so a release cannot be
+     * cut with a stale number -- the status command, the dashboard and the
+     * control-center footer all read it, and a host debugging an upgrade reads
+     * them.
+     *
+     * A constant rather than Composer's installed-versions data on purpose:
+     * that reports `dev-development` or a commit hash for most installs, and
+     * nothing at all under a path repository.
+     */
+    public const VERSION = '0.2.2';
+
     public function version(): string
     {
-        return '0.1.0-dev';
+        return self::VERSION;
     }
 }

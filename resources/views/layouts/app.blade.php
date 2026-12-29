@@ -14,6 +14,7 @@
 @php
     $assets = \Pandora\UI\Assets::class;
     $configuredTheme = config('pandora.ui.theme', 'system');
+    $liveUpdates = \Pandora\UI\LiveUpdates::enabled();
 @endphp
 <!DOCTYPE html>
 <html lang="{{ str_replace('_', '-', app()->getLocale()) }}"
@@ -77,6 +78,21 @@
     <style>{!! $assets::styles() !!}</style>
 
     @livewireStyles
+
+    {{--
+        Live updates load the HOST's Echo client: the package ships no
+        JavaScript build (ADR-0011). Nothing is emitted unless `ui.vite` or
+        `ui.head_view` names one and broadcasting is on, so an install without
+        a Vite manifest or a broadcaster renders exactly as before and polls.
+    --}}
+    @if ($liveUpdates)
+        @if (\Pandora\UI\LiveUpdates::headView() !== null)
+            @include(\Pandora\UI\LiveUpdates::headView())
+        @endif
+        @if (\Pandora\UI\LiveUpdates::viteEntryPoints() !== [])
+            @vite(\Pandora\UI\LiveUpdates::viteEntryPoints(), \Pandora\UI\LiveUpdates::viteBuildDirectory())
+        @endif
+    @endif
 </head>
 <body>
     <div class="pd-shell">
@@ -199,6 +215,64 @@
             });
         })();
     </script>
+
+    @if ($liveUpdates)
+        <script data-pd-live-fallback>
+            // The polling fallback for live pages. A page that would poll marks
+            // its root with data-pd-live-poll="<ms>" instead of wire:poll; this
+            // timer polls it at that interval only while Echo is NOT connected
+            // -- no client, a failed connection, a dropped socket -- and, while
+            // connected, only as a slow safety net (4x the interval) for an
+            // event that raced the subscription. On every (re)connect it
+            // refreshes those pages once, because broadcasts sent while
+            // disconnected are gone. See realtime-model.md, section 6.
+            (function () {
+                if (window.PandoraLive) return;
+
+                const SAFETY_NET_FACTOR = 4;
+                let wasConnected = null;
+
+                const connected = () => {
+                    const connector = window.Echo && window.Echo.connector;
+
+                    if (!connector) return false;
+                    if (connector.pusher) return connector.pusher.connection.state === 'connected';
+                    if (connector.socket) return connector.socket.connected === true;
+
+                    return false;
+                };
+
+                const poll = (el) => {
+                    const host = el.closest('[wire\\:id]');
+                    const wire = host && window.Livewire ? window.Livewire.find(host.getAttribute('wire:id')) : null;
+
+                    el.pdLastPoll = Date.now();
+                    wire?.$call(el.dataset.pdLivePollMethod || '$refresh');
+                };
+
+                const tick = () => {
+                    const isConnected = connected();
+                    const reconnected = wasConnected === false && isConnected;
+                    wasConnected = isConnected;
+
+                    window.PandoraChatStream?.sync();
+
+                    document.querySelectorAll('[data-pd-live-poll]').forEach((el) => {
+                        const interval = Number(el.dataset.pdLivePoll) * (isConnected ? SAFETY_NET_FACTOR : 1);
+
+                        if (!(interval > 0)) return;
+
+                        el.pdLastPoll ??= Date.now();
+
+                        if (reconnected || Date.now() - el.pdLastPoll >= interval) poll(el);
+                    });
+                };
+
+                window.PandoraLive = { connected };
+                setInterval(tick, 500);
+            })();
+        </script>
+    @endif
 
     @stack('scripts')
 </body>

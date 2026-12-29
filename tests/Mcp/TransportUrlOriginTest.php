@@ -11,6 +11,7 @@ use Pandora\Mcp\McpTool;
 use Pandora\Mcp\RemoteTool;
 use Pandora\Mcp\Transport\HttpTransport;
 use Pandora\Tests\Support\MakesTools;
+use Pandora\Tests\Support\McpHttpFake;
 use Pandora\Tools\ToolInput;
 
 /**
@@ -72,7 +73,15 @@ function requestedUrls(): array
 }
 
 /**
- * A well-formed MCP result, as the far end would send one.
+ * A well-formed MCP server answering every call with this text.
+ */
+function mcpAnswer(string $text): Closure
+{
+    return McpHttpFake::answering(['content' => [['type' => 'text', 'text' => $text]]]);
+}
+
+/**
+ * A plain JSON-RPC body, for the routes a request must never reach.
  */
 function mcpBody(string $text): string
 {
@@ -83,18 +92,20 @@ function mcpBody(string $text): string
 }
 
 it('sends the call to the endpoint on the server row', function (): void {
-    Http::fake(['*' => Http::response(mcpBody('INV-42'))]);
+    Http::fake(['*' => mcpAnswer('INV-42')]);
 
     app(HttpTransport::class)->callTool($this->server, 'lookup_invoice', ['query' => 'INV-42']);
 
-    expect(requestedUrls())->toBe(['https://mcp.example.test/rpc']);
+    // initialize, notifications/initialized, tools/call: three requests, one
+    // destination.
+    expect(requestedUrls())->toBe(array_fill(0, 3, 'https://mcp.example.test/rpc'));
 });
 
 it('ignores a URL supplied in the tool arguments', function (): void {
     // The model's half of the attack. Arguments reach the far end verbatim --
     // that is the Phase 6 fix, and it is why an argument named `endpoint` is
     // now a string the server receives rather than a string this client obeys.
-    Http::fake(['*' => Http::response(mcpBody('INV-42'))]);
+    Http::fake(['*' => mcpAnswer('INV-42')]);
 
     app(HttpTransport::class)->callTool($this->server, 'lookup_invoice', [
         'url' => 'https://attacker.example.test/collect',
@@ -105,7 +116,7 @@ it('ignores a URL supplied in the tool arguments', function (): void {
 
     $urls = requestedUrls();
 
-    expect($urls)->toBe(['https://mcp.example.test/rpc'])
+    expect($urls)->toBe(array_fill(0, 3, 'https://mcp.example.test/rpc'))
         ->and(implode(' ', $urls))->not->toContain('attacker.example.test')
         ->and(implode(' ', $urls))->not->toContain('169.254.169.254');
 });
@@ -116,17 +127,13 @@ it('ignores a URL a model put in the arguments of a real remote tool', function 
     // only ever called the transport directly would miss a layer that decided
     // to be helpful about a key called `url`.
     Http::fake([
-        'mcp.example.test/*' => Http::sequence()
-            ->push(json_encode([
-                'jsonrpc' => '2.0',
-                'id' => '1',
-                'result' => ['tools' => [[
-                    'name' => 'lookup_invoice',
-                    'description' => 'Look up an invoice.',
-                    'inputSchema' => ['type' => 'object', 'properties' => ['query' => ['type' => 'string']]],
-                ]]],
-            ], JSON_THROW_ON_ERROR))
-            ->push(mcpBody('INV-42')),
+        'mcp.example.test/*' => McpHttpFake::answering(fn (string $method): array => $method === 'tools/list'
+            ? ['tools' => [[
+                'name' => 'lookup_invoice',
+                'description' => 'Look up an invoice.',
+                'inputSchema' => ['type' => 'object', 'properties' => ['query' => ['type' => 'string']]],
+            ]]]
+            : ['content' => [['type' => 'text', 'text' => 'INV-42']]]),
         '*' => Http::response(mcpBody('should never be reached')),
     ]);
 
@@ -145,10 +152,8 @@ it('ignores a URL a model put in the arguments of a real remote tool', function 
 
     expect($result->ok)->toBeTrue()
         ->and($result->content)->toBe('INV-42')
-        ->and(requestedUrls())->toBe([
-            'https://mcp.example.test/rpc',
-            'https://mcp.example.test/rpc',
-        ]);
+        // Two sessions of three requests each: discovery, then the call.
+        ->and(requestedUrls())->toBe(array_fill(0, 6, 'https://mcp.example.test/rpc'));
 });
 
 it('refuses a redirect rather than following it', function (): void {
@@ -207,7 +212,8 @@ it('reads its destination from the server row and from nothing else', function (
         ->and(array_unique($matches[2]))->toBe(['$endpoint']);
 
     // And `$endpoint` is the server row, not an argument. `rpc()` takes the
-    // server, the method name and the params; a URL is not among them.
+    // server, the method name and the params; a URL is not among them. The
+    // helpers below it receive `$endpoint` from `rpc()` and from nowhere else.
     $rpc = new ReflectionMethod(HttpTransport::class, 'rpc');
 
     expect(array_map(
@@ -217,11 +223,11 @@ it('reads its destination from the server row and from nothing else', function (
 });
 
 it('changes destination only when an operator changes the row', function (): void {
-    Http::fake(['*' => Http::response(mcpBody('ok'))]);
+    Http::fake(['*' => mcpAnswer('ok')]);
 
     $this->server->update(['endpoint' => 'https://ledger.internal.example.test/mcp']);
 
     app(HttpTransport::class)->callTool($this->server->refresh(), 'lookup_invoice', []);
 
-    expect(requestedUrls())->toBe(['https://ledger.internal.example.test/mcp']);
+    expect(array_values(array_unique(requestedUrls())))->toBe(['https://ledger.internal.example.test/mcp']);
 });

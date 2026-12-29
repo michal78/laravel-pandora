@@ -7,6 +7,9 @@ parameters:
     paths:
         - src
         - database
+        # CI's JUnit assertions: it decides whether a leg is green, so it is
+        # held to the same level as the package.
+        - bin
 
     tmpDir: build/phpstan
 

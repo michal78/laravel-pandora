@@ -36,26 +36,26 @@
 
 > ### ⚠ v0.2.2 — deliberately still `0.x`
 >
-> **What works today:** define an agent, start a conversation, dispatch a queued run, stream it over
-> Reverb, persist an immutable trace, reload without losing anything, cancel it, and inspect it in
-> the control center — with **tools** under five layers of authorization and human approval gates on
+> **What works today:** define an agent, start a conversation, dispatch a queued run, follow it in the
+> control center as it streams into the database, persist an immutable trace, reload without losing
+> anything, cancel it, and inspect it — with **tools** under five layers of authorization and human approval gates on
 > the risky ones, **multi-provider routing** with failover and budgets, **automations** on four
 > engines, **scoped memory and context** that works with no vector database installed,
 > **delegation and MCP** where nothing remote is approved by discovering it, **workspaces** on local
 > or S3-compatible storage, and **messaging channels** where an unlinked identity gets no run, no
 > session and no seat.
 >
-> **What does not exist yet:** the rest of release hardening — the performance suite, the release
-> documentation audit and a human walkthrough (Phase 9, at 25 of 34 criteria). Install and upgrade
+> **What does not exist yet:** the rest of release hardening (Phase 9 is not complete; see the
+> roadmap for which criteria are still open). Install and upgrade
 > safety is done: the quick start below is run by the suite. **The threat-model
 > sweep is done:** every T1–T15 mitigation has been removed one at a time and the failure recorded,
 > which found two security defects (fixed in v0.1.3) and one concurrency defect (fixed in v0.1.4);
 > install and upgrade testing found two more (fixed in v0.2.0).
 > See [`docs/roadmap.md`](docs/roadmap.md).
 >
-> **Verified by** 2,021 tests across SQLite, MySQL 8.4, MariaDB 11, PostgreSQL 17, pgvector and MinIO
-> — 1,922 in the default leg, the rest **skipping** rather than passing without object storage,
-> pgvector or a server database engine · PHPStan level 8, no baseline · Pint.
+> **Verified by** 2,056 tests across SQLite, MySQL 8.4, MariaDB 11, PostgreSQL 17, pgvector and MinIO
+> — 1,957 pass in the default (SQLite) leg and 99 **skip** there rather than pass without object
+> storage, pgvector or a server database engine · PHPStan level 8, no baseline · Pint.
 >
 > **Before depending on this, read
 > [`docs/product/support-statement.md`](docs/product/support-statement.md)** — it names what is
@@ -134,19 +134,22 @@ Register it, then grant it — registering installs a tool; each agent must stil
 'tools' => ['registered' => [App\Tools\IssueRefund::class]],
 ```
 
-Give it to an agent, and run it:
+Give it to an agent (`->tools(['issue_refund'])` in the agent's definition), and run it:
 
 ```php
 $run = Pandora::agent('support')
     ->forUser($user)
-    ->withContext(['order_id' => $order->getKey()])
-    ->stream()
-    ->dispatch('Help this customer resolve their order problem.');
+    ->dispatch("Order {$order->getKey()} arrived damaged. Help this customer resolve it.");
 ```
 
-The request returns immediately. A queue worker performs the run. The browser streams it over Reverb.
-The refund pauses for a human approval — costing nothing while it waits, surviving a deploy — then
-resumes. Every step is in the trace. Every decision is in the audit log.
+The request returns immediately. A queue worker performs the run. Anything the model needs to know
+goes in the message: the model sees the agent's instructions, its context providers and the
+conversation, not arbitrary values attached to the call. The control center follows the run by
+polling the database while it is active. If the provider streams, the answer is written to the
+database as it arrives, so each poll shows more of it. With Reverb and Echo set up in your app,
+point `PANDORA_UI_VITE` at your Echo bundle and the answer streams in live instead, with polling as
+the fallback. The refund pauses for a human approval. It costs nothing while it waits and survives a
+deploy, then resumes. Every step is in the trace. Every decision is in the audit log.
 
 ## What makes it different
 
@@ -157,7 +160,7 @@ resumes. Every step is in the trace. Every decision is in the audit log.
 | **Runs pause for free** | An approval pause holds no worker and no memory. It can wait three days across two deploys. |
 | **Resumable by construction** | All continuation state is in the database. A worker crash loses at most one iteration. |
 | **Memory needs no vector database** | Lexical retrieval is the shipped path across all four databases. A vector store is an accelerator, never an authority. |
-| **Reverb is optional** | The database is authoritative; broadcasts are notifications. Turn realtime off and polling is still correct. |
+| **Broadcasting is optional** | The database is authoritative. The packaged control center polls it by default, and updates live over Reverb (or any Echo broadcaster) when you point `PANDORA_UI_VITE` at your own Echo bundle. |
 | **Redis and Horizon are optional** | The core runtime needs a plain Laravel queue and nothing else. |
 | **Nothing is forced** | Headless mode installs no routes, no views, no Livewire. |
 
@@ -169,7 +172,7 @@ resumes. Every step is in the trace. Every decision is in the audit log.
 | **Laravel** | 13.x |
 | **Database** | SQLite · MySQL 8.4 · MariaDB 11 · PostgreSQL 17 — all in CI |
 | **Queue** | any Laravel queue backend |
-| **Optional** | Livewire 4 (control center) · Reverb (streaming) · Redis/Horizon · pgvector |
+| **Optional** | Livewire 4 (control center) · a broadcaster such as Reverb plus your app's Echo client (live control center) · Redis/Horizon · pgvector |
 
 ## Installation
 
@@ -198,7 +201,7 @@ stability flag for that package on its own:
 composer require michal78/laravel-pandora:dev-development
 ```
 
-The installer is idempotent, publishes config and migrations, explains Reverb / queue / scheduler
+The installer is idempotent, publishes config and migrations, explains live updates / queue / scheduler
 setup, and **deliberately creates no default agent.**
 
 ### Quick start
@@ -314,7 +317,8 @@ PANDORA_OPENAI_API_KEY=sk-...
 ```
 
 The [quick-start guide](docs/guides/quick-start.md) goes further: queued runs from a controller,
-streaming, inspecting the trace, and testing your integration against the fake provider.
+watching a run in the control center, inspecting the trace, and testing your integration against
+the fake provider.
 
 ## Control center
 
@@ -338,7 +342,9 @@ See [`docs/visual-identity.md`](docs/visual-identity.md) and
 [tools](docs/guides/tools.md) · [providers](docs/guides/providers.md) ·
 [automations](docs/guides/automations.md) · [memory](docs/guides/memory.md) ·
 [workspaces](docs/guides/workspaces.md) · [MCP](docs/guides/mcp.md) ·
-[channels](docs/guides/channels.md) ·
+[channels](docs/guides/channels.md) · [delegation](docs/guides/delegation.md) ·
+[context](docs/guides/context.md) · [tenancy](docs/guides/tenancy.md) ·
+[control-center access](docs/guides/access.md) ·
 [writing extensions](docs/guides/writing-extensions.md)
 
 **Architecture** — [overview](docs/architecture/overview.md) ·
@@ -364,8 +370,9 @@ Pandora executes model-directed actions inside your application. Read
 [`docs/architecture/security-model.md`](docs/architecture/security-model.md) before deploying it.
 
 **We do not claim to solve prompt injection.** We build layered controls that bound what an injected
-instruction can reach: least authority, approval gates, tool allowlists, argument validation, egress
-control, budgets and audit. See [`SECURITY.md`](SECURITY.md) for the full statement of limitations —
+instruction can reach: least authority, approval gates, tool allowlists, argument validation, budgets
+and audit. Pandora has no network egress control: a tool that makes HTTP requests reaches whatever
+the PHP process can reach. See [`SECURITY.md`](SECURITY.md) for the full statement of limitations —
 including where policy restriction is *not* sandboxing.
 
 ## Contributing

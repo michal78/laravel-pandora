@@ -184,8 +184,7 @@ final class DelegationCompleter
      */
     private function bounded(string $content): string
     {
-        /** @var int $limit */
-        $limit = $this->config->get('pandora.delegation.max_result_length', 8000);
+        $limit = (int) $this->config->get('pandora.delegation.max_result_length', 8000);
 
         $content = $this->redactor->redactText(trim($content));
 
@@ -240,6 +239,26 @@ final class DelegationCompleter
             ],
             label: 'Delegation to '.($child->agent?->name ?? 'another agent').' finished',
             durationMs: $child->durationMs(),
+        );
+
+        // The delegated call's own outcome, under the same action an ordinary
+        // tool call closes with, so a consumer of `tool.executed` /
+        // `tool.failed` sees a delegation end exactly once and with the right
+        // verdict.
+        $this->audit->record(
+            action: $result->ok ? 'tool.executed' : 'tool.failed',
+            targetType: ToolExecution::class,
+            targetId: (string) $execution->getKey(),
+            runId: (string) $parent->getKey(),
+            severity: $result->ok ? 'info' : 'warning',
+            metadata: [
+                'tool' => $execution->tool_name,
+                'risk' => $execution->risk_level->value,
+                'duration_ms' => $execution->duration_ms,
+                'arguments' => $execution->sanitized_arguments,
+                'child_run_id' => (string) $child->getKey(),
+                'delegated' => true,
+            ],
         );
 
         $this->audit->record(

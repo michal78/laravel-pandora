@@ -13,6 +13,7 @@ use Pandora\Jobs\ExecuteToolCall;
 use Pandora\Providers\Data\ToolCall;
 use Pandora\Runs\Run;
 use Pandora\Tests\Fixtures\Tools\RefundOrderTool;
+use Pandora\Tests\Support\CiRequirements;
 use Pandora\Tests\Support\MakesTools;
 use Pandora\Tools\ToolExecution;
 
@@ -60,11 +61,11 @@ use Pandora\Tools\ToolExecution;
 uses(MakesTools::class);
 
 beforeEach(function (): void {
-    if (DB::connection()->getDriverName() === 'sqlite') {
-        test()->markTestSkipped(
-            'Row locks need a server engine; SQLite compiles lockForUpdate() away. The matrix runs these legs.',
-        );
-    }
+    CiRequirements::current()->skipUnless(
+        'server-db',
+        DB::connection()->getDriverName() !== 'sqlite',
+        'Row locks need a server engine; SQLite compiles lockForUpdate() away. The matrix runs these legs.',
+    );
 
     RefundOrderTool::$refunds = [];
     $this->registerTools([RefundOrderTool::class]);

@@ -7,6 +7,7 @@ namespace Pandora\Memory;
 use Illuminate\Support\Facades\Date;
 use Pandora\Audit\AuditLogger;
 use Pandora\Exceptions\AuthorizationDenied;
+use Pandora\Exceptions\MemoryNotSuggested;
 use Pandora\Memory\Embeddings\MemoryEmbedder;
 use Pandora\Memory\Enums\MemoryStatus;
 use Pandora\UI\PandoraGate;
@@ -31,19 +32,21 @@ final class MemoryCurator
     /**
      * Promote a suggested memory to active.
      *
+     * Only from `suggested`, and conditionally on the row still being
+     * suggested: a rejected or expired memory must not come back to life on a
+     * stale click, and of two reviewers deciding one item only the first wins.
+     *
      * @throws AuthorizationDenied
+     * @throws MemoryNotSuggested
      */
     public function approve(MemoryItem $item, ?string $comment = null): MemoryItem
     {
         PandoraGate::authorize('memory.manage');
 
-        $item->update([
-            'status' => MemoryStatus::Active->value,
-            'metadata' => array_merge($item->metadata ?? [], array_filter([
-                'approval_comment' => $comment,
-                'approved_at' => Date::now()->toIso8601String(),
-            ])),
-        ]);
+        $this->decide($item, MemoryStatus::Active, array_filter([
+            'approval_comment' => $comment,
+            'approved_at' => Date::now()->toIso8601String(),
+        ]));
 
         // Embedded only now. Embedding on write would put an unapproved claim
         // into the vector index, where the scope re-filter would keep it out
@@ -64,21 +67,21 @@ final class MemoryCurator
      * Refuse a suggested memory.
      *
      * Kept as `rejected` rather than deleted, so the same suggestion is not
-     * re-proposed and re-reviewed forever.
+     * re-proposed and re-reviewed forever. Only from `suggested`, like
+     * approval; an active memory is removed with `forget()`, which also drops
+     * its vector.
      *
      * @throws AuthorizationDenied
+     * @throws MemoryNotSuggested
      */
     public function reject(MemoryItem $item, ?string $comment = null): MemoryItem
     {
         PandoraGate::authorize('memory.manage');
 
-        $item->update([
-            'status' => MemoryStatus::Rejected->value,
-            'metadata' => array_merge($item->metadata ?? [], array_filter([
-                'rejection_comment' => $comment,
-                'rejected_at' => Date::now()->toIso8601String(),
-            ])),
-        ]);
+        $this->decide($item, MemoryStatus::Rejected, array_filter([
+            'rejection_comment' => $comment,
+            'rejected_at' => Date::now()->toIso8601String(),
+        ]));
 
         $this->audit->record(
             action: 'memory.rejected',
@@ -88,6 +91,37 @@ final class MemoryCurator
         );
 
         return $item;
+    }
+
+    /**
+     * Move a suggested item to its decided status, or refuse.
+     *
+     * A conditional UPDATE, so the status check and the write are one
+     * statement and a concurrent decision cannot slip between them.
+     *
+     * @param array<string, string> $metadata
+     *
+     * @throws MemoryNotSuggested
+     */
+    private function decide(MemoryItem $item, MemoryStatus $to, array $metadata): void
+    {
+        $merged = array_merge($item->metadata ?? [], $metadata);
+
+        $updated = MemoryItem::acrossAllTenants()
+            ->whereKey($item->getKey())
+            ->where('status', MemoryStatus::Suggested->value)
+            ->update([
+                'status' => $to->value,
+                'metadata' => json_encode($merged, JSON_THROW_ON_ERROR),
+            ]);
+
+        if ($updated !== 1) {
+            $item->refresh();
+
+            throw MemoryNotSuggested::make((string) $item->getKey(), $item->status->value);
+        }
+
+        $item->refresh();
     }
 
     /**

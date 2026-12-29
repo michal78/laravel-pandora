@@ -23,7 +23,13 @@ beforeEach(function (): void {
 });
 
 it('cancels a live run from the list', function (): void {
-    $run = $this->makeRun(['state' => RunState::Running->value]);
+    // The person the run acts for; somebody else's run is refused, see
+    // tests/Security/RunAccessTest.php.
+    $run = $this->makeRun([
+        'state' => RunState::Running->value,
+        'actor_type' => $this->user::class,
+        'actor_id' => (string) $this->user->getKey(),
+    ]);
 
     Livewire::test(RunsIndex::class)
         ->call('cancel', (string) $run->getKey())
